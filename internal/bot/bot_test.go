@@ -1267,10 +1267,10 @@ func TestAPIClientSocks5Variants(t *testing.T) {
 	domainTarget := "http://localhost:" + targetAddr[strings.LastIndex(targetAddr, ":")+1:]
 	for _, tc := range []struct {
 		scheme string
-		want   byte
+		domain bool
 	}{
-		{"socks5", 1},
-		{"socks5h", 3},
+		{"socks5", false},
+		{"socks5h", true},
 	} {
 		var atyp byte
 		var host string
@@ -1283,14 +1283,20 @@ func TestAPIClientSocks5Variants(t *testing.T) {
 		if me.Username != "socks" {
 			t.Fatalf("%s: username = %s", tc.scheme, me.Username)
 		}
-		if atyp != tc.want {
-			t.Fatalf("%s: CONNECT atyp = %d, want %d (host %s)", tc.scheme, atyp, tc.want, host)
+		if tc.domain {
+			if atyp != 3 {
+				t.Fatalf("%s: CONNECT atyp = %d, want 3 (host %s)", tc.scheme, atyp, host)
+			}
+			if host != "localhost" {
+				t.Fatalf("socks5h: CONNECT host = %s, want localhost", host)
+			}
+			continue
 		}
-		if tc.want == 3 && host != "localhost" {
-			t.Fatalf("socks5h: CONNECT host = %s, want localhost", host)
+		if atyp != 1 && atyp != 4 {
+			t.Fatalf("%s: CONNECT atyp = %d, want 1 (IPv4) or 4 (IPv6), host %s", tc.scheme, atyp, host)
 		}
-		if tc.want == 1 && host != "127.0.0.1" {
-			t.Fatalf("socks5: CONNECT host = %s, want 127.0.0.1", host)
+		if host != "127.0.0.1" && host != "::1" {
+			t.Fatalf("socks5: CONNECT host = %s, want 127.0.0.1 or ::1", host)
 		}
 	}
 }
