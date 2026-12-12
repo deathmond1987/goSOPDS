@@ -15,6 +15,7 @@ import (
 	"gosopds/internal/config"
 	"gosopds/internal/covers"
 	"gosopds/internal/opds"
+	"gosopds/internal/rutracker"
 	"gosopds/internal/scan"
 	"gosopds/internal/search"
 	"gosopds/internal/store"
@@ -125,6 +126,10 @@ func Run(ctx context.Context, args []string) error {
 	trEngine.SetScanCallback(runScan)
 	go trEngine.Run(ctx)
 	webSrv.SetTorrentEngine(trEngine)
+	rtWatcher := rutracker.NewWatcher(st, log)
+	rtWatcher.SetOnApply(func(string) { go func() { _ = trEngine.Resync(context.Background()) }() })
+	go rtWatcher.Run(ctx)
+	webSrv.SetRutrackerWatcher(rtWatcher)
 	webSrv.Register(mux)
 
 	srv := &http.Server{

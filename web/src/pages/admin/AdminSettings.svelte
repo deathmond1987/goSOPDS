@@ -6,7 +6,11 @@
   let error = $state('')
 
   function hidden(key) {
-    return key.startsWith('GOSOPDS_TORRENT_') || key.startsWith('GOSOPDS_TELEBOT_')
+    return (
+      key.startsWith('GOSOPDS_TORRENT_') ||
+      key.startsWith('GOSOPDS_TELEBOT_') ||
+      key.startsWith('GOSOPDS_RUTRACKER_')
+    )
   }
 
   async function load() {
@@ -29,6 +33,6 @@
 {:else if !items.length}
   <div class="card">Загрузка...</div>
 {:else}
-  <p class="muted">Настройки Telegram-бота и torrent вынесены на отдельные вкладки.</p>
+  <p class="muted">Настройки Telegram-бота, torrent и rutracker вынесены на отдельные вкладки.</p>
   <SettingsGroup {items} onChanged={load} />
 {/if}

@@ -69,6 +69,13 @@ var settingRegistry = []settingDef{
 	{Key: "GOSOPDS_TORRENT_TORRENT", Default: "", Type: "string", Desc: "Путь к .torrent-файлу внутри контейнера (альтернатива магниту)"},
 	{Key: "GOSOPDS_TORRENT_PRUNE", Default: "true", Type: "bool", Desc: "Удалять из библиотеки файлы, пропавшие из торрента"},
 	{Key: "GOSOPDS_TORRENT_DIR", Default: "", Type: "string", Desc: "Каталог дельта-загрузки (пусто — <DataDir>/torrent-staging)"},
+	{Key: "GOSOPDS_RUTRACKER_ENABLE", Default: "false", Type: "bool", Desc: "Фоновый опрос темы rutracker в процессе serve"},
+	{Key: "GOSOPDS_RUTRACKER_URL", Default: "", Type: "string", Desc: "URL темы rutracker (или номер темы, например 5462398)"},
+	{Key: "GOSOPDS_RUTRACKER_USERNAME", Default: "", Type: "string", Desc: "Логин rutracker: бэкенд сам входит и получает куку bb_data"},
+	{Key: "GOSOPDS_RUTRACKER_PASSWORD", Default: "", Type: "string", Secret: true, Desc: "Пароль rutracker"},
+	{Key: "GOSOPDS_RUTRACKER_COOKIE", Default: "", Type: "string", Secret: true, Desc: "Ручная кука bb_data (приоритет над логином/паролем)"},
+	{Key: "GOSOPDS_RUTRACKER_INTERVAL", Default: "300", Type: "int", Desc: "Интервал опроса темы, секунд (мин 60)"},
+	{Key: "GOSOPDS_RUTRACKER_AUTOAPPLY", Default: "true", Type: "bool", Desc: "Автоматически применять новый magnet в GOSOPDS_TORRENT_MAGNET (дельта-докачка)"},
 }
 
 func settingDefByKey(key string) (settingDef, bool) {
@@ -114,6 +121,9 @@ func validateSettingValue(d settingDef, value string) (string, error) {
 			return "", errBadValue
 		}
 		if d.Key == "GOSOPDS_COVER_THUMB_SIZE" && (n < 50 || n > 4000) {
+			return "", errBadValue
+		}
+		if d.Key == "GOSOPDS_RUTRACKER_INTERVAL" && n < 60 {
 			return "", errBadValue
 		}
 		if n < 0 {

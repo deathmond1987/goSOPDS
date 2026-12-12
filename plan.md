@@ -28,21 +28,21 @@ Release v0.2.0 — 4 файла.
 - [x] 2.6 Проверка: `npm run build` OK; UI E2E 33/33 (попутно починен устаревший тест admin.spec: ключ `GOSOPDS_TELEBOT_PROXY` → `GOSOPDS_PROXY`); corpus E2E 186/186
 - [x] 2.7 Коммит с описанием
 
-## 3. Следжение за обновлением раздачи rutracker — [x] предложено (2026-12-12), реализация не начата
+## 3. Следжение за обновлением раздачи rutracker — [x] выполнено (2026-12-12)
 
 Тема: https://rutracker.org/forum/viewtopic.php?t=5462398
 
 - [x] 3.1 Механика изучена: без авторизации rutracker отдаёт 403 (бот-защита); кука `bb_data` — HttpOnly, cross-origin из браузера не читается → только ручной ввод или логин бэкендом. Обновления раздачи — правка первого поста (новый magnet/info-hash при смене файлов) и/или новые сообщения в теме
-- [x] 3.2 Архитектура предложена (ниже)
-- [ ] 3.3 Реализация: бэкенд-поллер + настройки в админке + интеграция с `internal/torrent`
-- [ ] 3.4 Тесты (юнит на парсинг + e2e с заглушкой HTML)
+- [x] 3.2 Архитектура предложена (ниже); по решению пользователя реализован вариант «логин+пароль» (бэкенд сам логинится через `login.php` и получает `bb_data`), ручной cookie — как приоритетный override
+- [x] 3.3 Реализация: пакет `internal/rutracker` (поллер, парсинг magnet, логин, куки-сессия, прокси `GOSOPDS_PROXY`), 7 ключей `GOSOPDS_RUTRACKER_*` в реестре настроек, API `GET/POST /api/admin/rutracker[/check]`, wiring в `serve.go` (onApply → `torrent.Engine.Resync` → дельта-докачка), секция «Слежение за rutracker» во вкладке Torrent (статус, настройки, «Проверить сейчас», «Открыть rutracker»)
+- [x] 3.4 Тесты: юнит `internal/rutracker` (parse: id темы, magnet hex/base32/l.php/сущности/дубликаты, PickLatest; watcher с httptest-заглушкой rutracker: логин, куки, автоприменение, повторный noop, смена magnet, ошибка без авторизации, неверный пароль, AUTOAPPLY=off, нет URL, нет magnet, кламп интервала); fullserver: 50 настроек, rutracker-эндпоинты 401/200. Проверка: `go test ./...` OK, UI E2E 33/33, corpus E2E 186/186
 
 ### Предложенная архитектура (3.2)
 
-**Новые настройки** (реестр `internal/web/admin_settings.go`, аналогно torrent-ключам):
+**Новые настройки** (реестр `internal/web/admin_settings.go`, аналогично torrent-ключам):
 - `GOSOPDS_RUTRACKER_ENABLE` (bool, false) — фоновый опрос
 - `GOSOPDS_RUTRACKER_URL` (string) — URL темы или id (`5462398`); нормализация на бэкенде
-- `GOSOPDS_RUTRACKER_COOKIE` (string, Secret) — значение `bb_data` из браузера после логина
+- `GOSOPDS_RUTRACKER_COOKIE` (string, Secret) — значение `bb_data` из браузера после логина (приоритет над логином/паролем)
 - `GOSOPDS_RUTRACKER_INTERVAL` (int, 300с, мин 60) — период опроса
 - `GOSOPDS_RUTRACKER_AUTOAPPLY` (bool, true) — автоматически применять новый magnet в `GOSOPDS_TORRENT_MAGNET`
 
@@ -58,6 +58,16 @@ Release v0.2.0 — 4 файла.
 
 **Опционально (v2)**: автообновление куки — бэкенд хранит логин/пароль rutracker и сам делает POST `login.php`, обновляя `bb_data`; риск: капча/блокировки. Рекомендую начать с ручного ввода cookie.
 
+### Реализовано (итог 3.3–3.4)
+
+- `internal/rutracker/rutracker.go` — `Watcher` (Run: тик 30с, интервал из настроек мин 60с; Check: fetch → parse → PickLatest → автоприменение в `GOSOPDS_TORRENT_MAGNET` → onApply), `StatusDoc` для админки, `LoadSettings`
+- `internal/rutracker/client.go` — fetch темы с `Cookie: bb_data`, при 403/редиректе на login — автологин POST `login.php` (cookiejar снимает куку из 302), сессия куки кешируется, повтор один
+- `internal/rutracker/parse.go` — `parseTopicID` (id или URL), `ExtractMagnets` (прямые magnet, `%3A`-кодированные, через `dl.php?u=`/`l.php?u=`, HTML-сущности, dedup по info-hash с сохранением последнего вхождения), `PickLatest` (текущий хэш в теме → noop; иначе последний)
+- `internal/rutracker/proxy.go` — `GOSOPDS_PROXY` (http/https/socks5) как у бота
+- Ключи: `GOSOPDS_RUTRACKER_ENABLE/_URL/_USERNAME/_PASSWORD(Secret)/_COOKIE(Secret)/_INTERVAL/_AUTOAPPLY`; валидация интервала мин 60
+- API: `GET /api/admin/rutracker` (статус), `POST /api/admin/rutracker/check` (немедленная проверка); routes в `web.go`, wiring в `serve.go` (onApply → `trEngine.Resync`)
+- UI: вкладка Torrent — карточка «Слежение за rutracker» (статус поллера, таблица настроек, «Проверить сейчас», «Открыть rutracker»); ключи RUTRACKER скрыты с вкладки «Настройки»
+
 **Тесты**: юнит — парсинг magnet из HTML-фикстур (первый пост, несколько magnet, base32/hex, HTML-сущности, 403); e2e — поллер с HTTP-заглушкой rutracker, проверка применения magnet и статуса в админке.
 
 ---
@@ -67,3 +77,4 @@ Release v0.2.0 — 4 файла.
 - 2026-12-12: Шаг 1 выполнен и проверен (CI зелёный, релиз v0.2.0 опубликован, образ в GHCR). Приступа к шагу 2.
 - 2026-12-12: Шаг 2 выполнен: дизайн-система (тёмная+светлая темы), редизайн всех страниц, переключатель темы; UI E2E 33/33, corpus E2E 186/186. По пути исправлен устаревший e2e-тест (GOSOPDS_PROXY).
 - 2026-12-12: Шаг 3: изучена механика rutracker (403 без куки, bb_data HttpOnly) и зафиксирована архитектура слежения (поллер темы → magnet/info-hash → дедупликация → GOSOPDS_TORRENT_MAGNET → дельта-докачка движком). Ожидает решения пользователя о реализации.
+- 2026-12-12: Шаг 3 выполнен (вариант логин+пароль по выбору пользователя): пакет internal/rutracker (поллер, парсинг magnet, автологин login.php, куки-сессия, прокси), 7 настроек GOSOPDS_RUTRACKER_*, API /api/admin/rutracker[/check], секция в админке, юнит+httptest тесты; go test ./... OK, UI E2E 33/33, corpus E2E 186/186.

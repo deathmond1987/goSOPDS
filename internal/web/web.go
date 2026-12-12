@@ -6,6 +6,7 @@ import (
 
 	"gosopds/internal/config"
 	"gosopds/internal/covers"
+	"gosopds/internal/rutracker"
 	"gosopds/internal/store"
 	"gosopds/internal/torrent"
 )
@@ -15,6 +16,7 @@ type Server struct {
 	cv  *covers.Cache
 	cfg config.Config
 	tr  *torrent.Engine
+	rt  *rutracker.Watcher
 }
 
 func NewServer(st *store.Store, cv *covers.Cache, cfg config.Config) *Server {
@@ -22,6 +24,8 @@ func NewServer(st *store.Store, cv *covers.Cache, cfg config.Config) *Server {
 }
 
 func (s *Server) SetTorrentEngine(e *torrent.Engine) { s.tr = e }
+
+func (s *Server) SetRutrackerWatcher(w *rutracker.Watcher) { s.rt = w }
 
 func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/info", requireGET(s.handleInfo))
@@ -45,6 +49,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/users/", s.adminGate(s.handleAdminUsersItem))
 	mux.HandleFunc("/api/admin/torrent", s.adminGate(s.handleAdminTorrent))
 	mux.HandleFunc("/api/admin/torrent/", s.adminGate(s.handleAdminTorrent))
+	mux.HandleFunc("/api/admin/rutracker", s.adminGate(s.handleAdminRutracker))
+	mux.HandleFunc("/api/admin/rutracker/", s.adminGate(s.handleAdminRutracker))
 	mux.HandleFunc("/api/admin/telegram/test", s.adminGate(s.handleAdminTelegramTest))
 	mux.HandleFunc("/api/", s.handleAPIUnknown)
 	s.registerSPA(mux)

@@ -19,6 +19,7 @@ import (
 	"gosopds/internal/config"
 	"gosopds/internal/covers"
 	"gosopds/internal/opds"
+	"gosopds/internal/rutracker"
 	"gosopds/internal/scan"
 	"gosopds/internal/store"
 	"gosopds/internal/testcorpus"
@@ -79,6 +80,7 @@ func newFullServer(t *testing.T) *fullServer {
 	opdsSrv.Register(mux)
 	webSrv := web.NewServer(st, cv, cfg)
 	webSrv.SetTorrentEngine(torrent.NewEngine(st, cfg, log))
+	webSrv.SetRutrackerWatcher(rutracker.NewWatcher(st, log))
 	webSrv.Register(mux)
 	return &fullServer{t: t, st: st, cfg: cfg, rootLib: rootLib, Handler: opdsSrv.Handler(mux), Man: man}
 }
@@ -414,8 +416,8 @@ func TestFullServerAdminFlow(t *testing.T) {
 		} `json:"items"`
 	}
 	fs.decode(fs.getAs("/api/admin/settings", cookie), &list)
-	if len(list.Items) != 43 {
-		t.Fatalf("settings = %d, want 43", len(list.Items))
+	if len(list.Items) != 50 {
+		t.Fatalf("settings = %d, want 50", len(list.Items))
 	}
 	restart := 0
 	seen := map[string]bool{}
@@ -464,6 +466,23 @@ func TestFullServerAdminFlow(t *testing.T) {
 	}
 	if w := fs.do(http.MethodPost, "/api/admin/torrent/stop", nil, cookie); w.Code != http.StatusOK {
 		t.Errorf("stop: code = %d", w.Code)
+	}
+	if w := fs.get("/api/admin/rutracker"); w.Code != http.StatusUnauthorized {
+		t.Errorf("anon rutracker status: code = %d, want 401", w.Code)
+	}
+	var rs struct {
+		MagnetSet bool `json:"magnet_set"`
+	}
+	if w := fs.getAs("/api/admin/rutracker", cookie); w.Code != http.StatusOK {
+		t.Errorf("rutracker status: code = %d", w.Code)
+	} else {
+		fs.decode(w, &rs)
+		if rs.MagnetSet {
+			t.Errorf("rutracker status = %+v, want empty magnet", rs)
+		}
+	}
+	if w := fs.do(http.MethodPost, "/api/admin/rutracker/check", nil, cookie); w.Code != http.StatusOK {
+		t.Errorf("rutracker check without URL: code = %d, want 200 (error in status)", w.Code)
 	}
 	if w := fs.get("/api/admin/telegram/test"); w.Code != http.StatusUnauthorized {
 		t.Errorf("anon telegram test: code = %d, want 401", w.Code)

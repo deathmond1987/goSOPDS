@@ -4,6 +4,9 @@
   let status = $state(null)
   let items = $state([])
   let values = $state({})
+  let rtStatus = $state(null)
+  let rtItems = $state([])
+  let rtValues = $state({})
   let error = $state('')
   let msg = $state('')
   let busy = $state(false)
@@ -28,13 +31,21 @@
 
   async function load() {
     try {
-      const d = await api.adminTorrentStatus()
+      const [d, s, rt] = await Promise.all([
+        api.adminTorrentStatus(),
+        api.adminSettings(),
+        api.adminRutrackerStatus(),
+      ])
       status = d
-      const s = await api.adminSettings()
+      rtStatus = rt
       items = s.items.filter((it) => it.key.startsWith('GOSOPDS_TORRENT_'))
       const v = {}
       for (const it of items) v[it.key] = it.value
       values = v
+      rtItems = s.items.filter((it) => it.key.startsWith('GOSOPDS_RUTRACKER_'))
+      const rv = {}
+      for (const it of rtItems) rv[it.key] = it.value
+      rtValues = rv
       error = ''
     } catch (e) {
       error = e.message
@@ -113,6 +124,20 @@
     try {
       const d = await api.adminTorrentStop()
       msg = d.stopped ? 'Синхронизация остановлена' : 'Активная синхронизация не найдена'
+      await load()
+    } catch (e) {
+      msg = `Ошибка: ${e.message}`
+    } finally {
+      busy = false
+    }
+  }
+
+  async function checkRutracker() {
+    busy = true
+    msg = ''
+    try {
+      const d = await api.adminRutrackerCheck()
+      msg = d.ok ? 'Проверка rutracker выполнена' : `Проверка rutracker: ${d.status?.last_error || 'ошибка'}`
       await load()
     } catch (e) {
       msg = `Ошибка: ${e.message}`
@@ -220,6 +245,103 @@
                   value={values[it.key] || ''}
                   onblur={(e) => {
                     if (e.target.value !== (values[it.key] || '')) save(it.key, e.target.value)
+                  }}
+                />
+              {/if}
+            </td>
+            <td>
+              <button disabled={busy} onclick={() => reset(it.key)}>Сброс</button>
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
+  <div class="card">
+    <h2>Слежение за rutracker</h2>
+    {#if rtStatus}
+      <table class="grid">
+        <tbody>
+          <tr>
+            <td>Опрос включён</td>
+            <td>{rtStatus.enabled ? 'да' : 'нет'}</td>
+          </tr>
+          <tr>
+            <td>Тема</td>
+            <td>
+              {rtStatus.url || '—'}
+              {#if rtStatus.topic_id}
+                <span class="muted">(t={rtStatus.topic_id})</span>
+              {/if}
+            </td>
+          </tr>
+          <tr>
+            <td>Последняя проверка</td>
+            <td>{rtStatus.last_check || '—'}</td>
+          </tr>
+          {#if rtStatus.last_error}
+            <tr>
+              <td>Ошибка</td>
+              <td class="err">{rtStatus.last_error}</td>
+            </tr>
+          {/if}
+          <tr>
+            <td>Текущий info hash</td>
+            <td><code>{rtStatus.current_hash || '—'}</code></td>
+          </tr>
+          <tr>
+            <td>Обнаружено / применено</td>
+            <td>
+              <code>{rtStatus.detected_hash || '—'}</code> / <code>{rtStatus.applied_hash || '—'}</code>
+            </td>
+          </tr>
+          <tr>
+            <td>Последнее применение</td>
+            <td>{rtStatus.applied_at || '—'}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>
+        <button disabled={busy} onclick={checkRutracker}>Проверить сейчас</button>
+        <a href={rtStatus.login_url || 'https://rutracker.org/forum/login.php'} target="_blank" rel="noopener">
+          Открыть rutracker
+        </a>
+      </p>
+    {/if}
+    <table class="grid">
+      <thead>
+        <tr>
+          <th>Параметр</th>
+          <th>Значение</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each rtItems as it (it.key)}
+          <tr>
+            <td>{it.desc}</td>
+            <td>
+              {#if it.type === 'bool'}
+                <input
+                  type="checkbox"
+                  checked={rtValues[it.key] === 'true'}
+                  onchange={(e) => save(it.key, e.target.checked ? 'true' : 'false')}
+                />
+              {:else if it.secret}
+                <input
+                  type="password"
+                  placeholder="не задан"
+                  value=""
+                  onblur={(e) => {
+                    if (e.target.value) save(it.key, e.target.value)
+                  }}
+                />
+              {:else}
+                <input
+                  type="text"
+                  value={rtValues[it.key] || ''}
+                  onblur={(e) => {
+                    if (e.target.value !== (rtValues[it.key] || '')) save(it.key, e.target.value)
                   }}
                 />
               {/if}
