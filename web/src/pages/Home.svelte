@@ -17,25 +17,46 @@
 {#if error}
   <div class="card">Ошибка: {error}</div>
 {:else if !info}
-  <div class="card">Загрузка...</div>
+  <div class="skeleton" style="height: 220px; margin-bottom: 1rem"></div>
+  <div class="skeleton" style="height: 120px"></div>
 {:else}
-  <div class="card">
+  <div class="hero">
     <h1>{info.title}</h1>
-    <p class="muted">{info.subtitle}</p>
+    <p class="subtitle">{info.subtitle}</p>
     <SearchForm />
   </div>
+
   <div class="card">
     <div class="stats">
-      <span>Книг: {info.stats.books}</span>
-      <span>Авторов: {info.stats.authors}</span>
-      <span>Серий: {info.stats.series}</span>
-      <span>Жанров: {info.stats.genres}</span>
-      <span>Каталогов: {info.stats.catalogs}</span>
+      <div class="stat">
+        <b>{info.stats.books}</b>
+        <span>Книг:</span>
+      </div>
+      <div class="stat">
+        <b>{info.stats.authors}</b>
+        <span>Авторов:</span>
+      </div>
+      <div class="stat">
+        <b>{info.stats.series}</b>
+        <span>Серий:</span>
+      </div>
+      <div class="stat">
+        <b>{info.stats.genres}</b>
+        <span>Жанров:</span>
+      </div>
+      <div class="stat">
+        <b>{info.stats.catalogs}</b>
+        <span>Каталогов:</span>
+      </div>
       {#if info.stats.lastscan}
-        <span>Сканирование: {info.stats.lastscan.slice(0, 10)}</span>
+        <div class="stat">
+          <b>{info.stats.lastscan.slice(0, 10)}</b>
+          <span>Сканирование:</span>
+        </div>
       {/if}
     </div>
   </div>
+
   {#if info.random_book}
     <div class="card">
       <h2>Случайная книга</h2>
@@ -53,6 +74,7 @@
       </div>
     </div>
   {/if}
+
   <div class="card">
     <h2>Поиск по алфавиту</h2>
     <div class="facets">

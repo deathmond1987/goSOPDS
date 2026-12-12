@@ -27,26 +27,27 @@
 {#if error}
   <div class="card">Ошибка: {error}</div>
 {:else if !data}
-  <div class="card">Загрузка...</div>
+  <div class="skeleton" style="height: 200px"></div>
 {:else}
   {#if params.section}
     <p><Link href="/genres">&larr; Все секции</Link></p>
   {/if}
-  <div class="card dirlist">
-    {#if !data.items.length}
-      <p class="muted">Пусто</p>
-    {/if}
-    {#each data.items as it}
-      <div>
-        {#if it.genre}
-          <Link href={`/search?searchtype=g&searchterms=${encodeURIComponent(it.genre)}`}>
-            {it.subsection}
-          </Link>
-        {:else}
-          <Link href={`/genres?section=${encodeURIComponent(it.section)}`}>{it.section}</Link>
-        {/if}
-        <span class="muted"> ({it.book_count})</span>
-      </div>
-    {/each}
-  </div>
+  {#if !data.items.length}
+    <div class="card"><p class="muted">Пусто</p></div>
+  {:else}
+    <div class="dirlist">
+      {#each data.items as it}
+        <div>
+          {#if it.genre}
+            <Link href={`/search?searchtype=g&searchterms=${encodeURIComponent(it.genre)}`}>
+              {it.subsection}
+            </Link>
+          {:else}
+            <Link href={`/genres?section=${encodeURIComponent(it.section)}`}>{it.section}</Link>
+          {/if}
+          <span class="count">{it.book_count}</span>
+        </div>
+      {/each}
+    </div>
+  {/if}
 {/if}

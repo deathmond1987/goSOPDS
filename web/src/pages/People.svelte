@@ -51,7 +51,7 @@
 {#if error}
   <div class="card">Ошибка: {error}</div>
 {:else if !data}
-  <div class="card">Загрузка...</div>
+  <div class="skeleton" style="height: 240px"></div>
 {:else}
   <p class="muted">Всего: {data.total} (стр. {data.page} из {data.pages || 1})</p>
   <div class="card">

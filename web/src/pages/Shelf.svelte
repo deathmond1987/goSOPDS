@@ -58,13 +58,13 @@
 {:else if error}
   <div class="card">Ошибка: {error}</div>
 {:else if !data}
-  <div class="card">Загрузка...</div>
+  <div class="skeleton" style="height: 240px"></div>
 {:else}
   {#if data.items.length}
     <div class="card">
       <div class="shelfhead">
         <span>Книг на полке: {data.total}</span>
-        <button onclick={clearShelf}>Очистить полку</button>
+        <button class="danger" onclick={clearShelf}>Очистить полку</button>
       </div>
       {#each data.items as b (b.uid)}
         <div class="book">

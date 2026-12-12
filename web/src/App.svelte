@@ -49,3 +49,7 @@
     <div class="card">Страница не найдена</div>
   {/if}
 </main>
+
+<footer>
+  HomeLib — OPDS-каталог вашей библиотеки
+</footer>

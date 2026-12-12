@@ -41,7 +41,7 @@ test('настройки бота и torrent вынесены на отдель�
 
   await page.goto('/admin?tab=proxy')
   await expect(page.getByRole('heading', { name: 'Прокси' })).toBeVisible()
-  await expect(page.locator('table.grid tbody tr').filter({ hasText: 'GOSOPDS_TELEBOT_PROXY' })).toBeVisible()
+  await expect(page.locator('table.grid tbody tr').filter({ hasText: 'GOSOPDS_PROXY' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Проверить соединение' })).toBeVisible()
 })
 

@@ -80,7 +80,7 @@
 {#if error}
   <div class="card">Ошибка: {error}</div>
 {:else if !data}
-  <div class="card">Загрузка...</div>
+  <div class="skeleton" style="height: 160px"></div>
 {:else}
   <div class="card">
     {#if data.groups.length}

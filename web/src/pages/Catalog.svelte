@@ -39,10 +39,10 @@
 {:else}
   <Breadcrumbs crumbs={data.breadcrumbs} />
   {#if data.children.length}
-    <div class="card dirlist">
+    <div class="dirlist">
       {#each data.children as c}
         <div>
-          <Link href={`/catalog?cat=${encodeURIComponent(c.path)}`}>&mdash; {c.name}</Link>
+          <Link href={`/catalog?cat=${encodeURIComponent(c.path)}`}>{c.name}</Link>
         </div>
       {/each}
     </div>
