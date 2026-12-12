@@ -285,6 +285,16 @@
               <td class="err">{rtStatus.last_error}</td>
             </tr>
           {/if}
+          {#if rtStatus.warning}
+            <tr>
+              <td>Предупреждение</td>
+              <td>{rtStatus.warning}</td>
+            </tr>
+          {/if}
+          <tr>
+            <td>Torrent-файл</td>
+            <td>{rtStatus.torrent_file ? rtStatus.torrent_file : '—'}</td>
+          </tr>
           <tr>
             <td>Текущий info hash</td>
             <td><code>{rtStatus.current_hash || '—'}</code></td>

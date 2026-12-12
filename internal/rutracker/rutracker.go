@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
 
+	"gosopds/internal/config"
 	"gosopds/internal/store"
 	"gosopds/internal/torrent"
 )
@@ -20,18 +23,20 @@ const (
 	defaultInterval = 300 * time.Second
 	minInterval     = 60 * time.Second
 	magnetKey       = "GOSOPDS_TORRENT_MAGNET"
+	torrentKey      = "GOSOPDS_TORRENT_TORRENT"
 	cookieName      = "bb_data"
 )
 
 type Settings struct {
-	Enabled   bool
-	URL       string
-	Username  string
-	Password  string
-	Cookie    string
-	Interval  time.Duration
-	AutoApply bool
-	Proxy     string
+	Enabled     bool
+	URL         string
+	Username    string
+	Password    string
+	Cookie      string
+	Interval    time.Duration
+	AutoApply   bool
+	TorrentFile bool
+	Proxy       string
 }
 
 func LoadSettings(st *store.Store) Settings {
@@ -54,6 +59,7 @@ func LoadSettings(st *store.Store) Settings {
 		get("GOSOPDS_PROXY", &s.Proxy)
 		getBool(b, "GOSOPDS_RUTRACKER_ENABLE", &s.Enabled, false)
 		getBool(b, "GOSOPDS_RUTRACKER_AUTOAPPLY", &s.AutoApply, true)
+		getBool(b, "GOSOPDS_RUTRACKER_TORRENT", &s.TorrentFile, true)
 		get("GOSOPDS_RUTRACKER_INTERVAL", &interval)
 		return nil
 	})
@@ -94,6 +100,7 @@ func getBool(b *bolt.Bucket, key string, dst *bool, def bool) {
 
 type Watcher struct {
 	st      *store.Store
+	cfg     config.Config
 	log     *slog.Logger
 	onApply func(magnet string)
 
@@ -101,18 +108,20 @@ type Watcher struct {
 	cookie      string
 	lastCheck   time.Time
 	lastError   string
+	warning     string
 	detectedID  string
 	appliedHash string
 	appliedAt   string
+	torrentFile string
 	checks      int64
 	updates     int64
 }
 
-func NewWatcher(st *store.Store, log *slog.Logger) *Watcher {
+func NewWatcher(st *store.Store, cfg config.Config, log *slog.Logger) *Watcher {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(&nullWriter{}, nil))
 	}
-	return &Watcher{st: st, log: log}
+	return &Watcher{st: st, cfg: cfg, log: log}
 }
 
 type nullWriter struct{}
@@ -160,11 +169,13 @@ type StatusDoc struct {
 	HasCreds     bool   `json:"has_credentials"`
 	LastCheck    string `json:"last_check,omitempty"`
 	LastError    string `json:"last_error,omitempty"`
+	Warning      string `json:"warning,omitempty"`
 	Checks       int64  `json:"checks"`
 	Updates      int64  `json:"updates"`
 	DetectedHash string `json:"detected_hash,omitempty"`
 	AppliedHash  string `json:"applied_hash,omitempty"`
 	AppliedAt    string `json:"applied_at,omitempty"`
+	TorrentFile  string `json:"torrent_file,omitempty"`
 	CurrentHash  string `json:"current_hash,omitempty"`
 	MagnetSet    bool   `json:"magnet_set"`
 	LoginURL     string `json:"login_url"`
@@ -187,9 +198,11 @@ func (w *Watcher) Status() StatusDoc {
 	w.mu.Lock()
 	doc.LastCheck = formatTime(w.lastCheck)
 	doc.LastError = w.lastError
+	doc.Warning = w.warning
 	doc.DetectedHash = w.detectedID
 	doc.AppliedHash = w.appliedHash
 	doc.AppliedAt = w.appliedAt
+	doc.TorrentFile = w.torrentFile
 	doc.Checks = w.checks
 	doc.Updates = w.updates
 	w.mu.Unlock()
@@ -284,22 +297,74 @@ func (w *Watcher) Check(ctx context.Context) error {
 		return fmt.Errorf("rutracker: обнаружен новый magnet (%s), автоприменение выключено", pick.Hash)
 	}
 
-	if err := w.saveMagnet(pick.Magnet); err != nil {
+	torrentPath := ""
+	warn := ""
+	if s.TorrentFile {
+		if links := ExtractTorrentLinks(body, topicURL); len(links) > 0 {
+			data, ferr := w.fetchFile(ctx, s, links[0])
+			switch {
+			case ferr != nil:
+				warn = fmt.Sprintf(".torrent скачать не удалось (%v) — применён magnet", ferr)
+			case !validBencode(data):
+				warn = ".torrent получен в повреждённом виде — применён magnet"
+			default:
+				torrentPath, ferr = w.saveTorrentFile(topicID, pick.Hash, data)
+				if ferr != nil {
+					warn = fmt.Sprintf(".torrent не сохранён (%v) — применён magnet", ferr)
+					torrentPath = ""
+				}
+			}
+		}
+	}
+
+	if err := w.saveSetting(magnetKey, pick.Magnet); err != nil {
 		w.recordFail(err)
 		return err
+	}
+	if torrentPath != "" {
+		if serr := w.saveSetting(torrentKey, torrentPath); serr != nil {
+			warn = fmt.Sprintf(".torrent сохранён (%s), но путь не записан в настройки (%v)", torrentPath, serr)
+		}
 	}
 	w.mu.Lock()
 	w.appliedHash = pick.Hash
 	w.appliedAt = store.NowRFC3339()
+	w.torrentFile = torrentPath
 	w.updates++
 	onApply := w.onApply
 	w.mu.Unlock()
-	w.log.Info("rutracker: magnet применён, запуск дельта-синхронизации", "infohash", pick.Hash)
+	w.log.Info("rutracker: magnet применён, запуск дельта-синхронизации",
+		"infohash", pick.Hash, "torrent_file", torrentPath)
 	if onApply != nil {
 		onApply(pick.Magnet)
 	}
-	w.recordOK("")
+	w.recordOK(warn)
 	return nil
+}
+
+func validBencode(data []byte) bool {
+	return len(data) > 50 && data[0] == 'd'
+}
+
+func (w *Watcher) saveTorrentFile(topicID, hash string, data []byte) (string, error) {
+	dir := filepath.Join(w.cfg.DataDir, "rutracker")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	name := fmt.Sprintf("%s-%s.torrent", topicID, hash)
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(dir)
+	if err == nil {
+		for _, e := range entries {
+			if e.Name() != name && strings.HasSuffix(e.Name(), ".torrent") {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	return path, nil
 }
 
 func (w *Watcher) recordFail(err error) {
@@ -310,23 +375,21 @@ func (w *Watcher) recordFail(err error) {
 	w.mu.Unlock()
 }
 
-func (w *Watcher) recordOK(detected string) {
+func (w *Watcher) recordOK(warn string) {
 	w.mu.Lock()
 	w.lastCheck = time.Now()
 	w.lastError = ""
-	if detected != "" {
-		w.detectedID = detected
-	}
+	w.warning = warn
 	w.mu.Unlock()
 }
 
-func (w *Watcher) saveMagnet(magnet string) error {
-	rec := store.Setting{Value: magnet, UpdateTime: store.NowRFC3339()}
+func (w *Watcher) saveSetting(key, value string) error {
+	rec := store.Setting{Value: value, UpdateTime: store.NowRFC3339()}
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
 	return w.st.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte("settings")).Put([]byte(magnetKey), raw)
+		return tx.Bucket([]byte("settings")).Put([]byte(key), raw)
 	})
 }

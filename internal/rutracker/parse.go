@@ -45,9 +45,11 @@ type MagnetRef struct {
 }
 
 var (
-	magnetPlainRe = regexp.MustCompile(`magnet:[^"'\s<>]+`)
-	magnetEncRe   = regexp.MustCompile(`magnet%3[aA]%3[fF][^"'\s<>]*`)
-	downloadRe    = regexp.MustCompile(`(?:dl|l)\.php\?[^"'\s<>]*\bu=([^"'\s<>]+)`)
+	magnetPlainRe  = regexp.MustCompile(`magnet:[^"'\s<>]+`)
+	magnetEncRe    = regexp.MustCompile(`magnet%3[aA]%3[fF][^"'\s<>]*`)
+	downloadRe     = regexp.MustCompile(`(?:dl|l)\.php\?[^"'\s<>]*\bu=([^"'\s<>]+)`)
+	torrentLinkRe  = regexp.MustCompile(`(?:https?://[^\s"'<>]+|(?:\.\./)*)?[\w./-]*dl\.php\?t=\d+[^"'\s<>]*`)
+	torrentParamRe = regexp.MustCompile(`(?:dl|l)\.php\?[^"'\s<>]*\bu=([^"'\s<>]+)`)
 )
 
 // ExtractMagnets находит magnet-ссылки в HTML темы (прямые, URL-кодированные
@@ -86,6 +88,47 @@ func ExtractMagnets(html string) []MagnetRef {
 		add(m[1], true)
 	}
 	return refs
+}
+
+// ExtractTorrentLinks находит в HTML темы ссылки на .torrent-файл
+// (dl.php?t=<id> и download-ссылки с u=...*.torrent) и резолвит их
+// относительно URL темы в абсолютные.
+func ExtractTorrentLinks(html, topicURL string) []string {
+	html = strings.ReplaceAll(html, "&amp;", "&")
+	base, err := url.Parse(topicURL)
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(raw string, decode bool) {
+		raw = strings.TrimRight(raw, `"',;`)
+		if decode {
+			if d, err := url.QueryUnescape(raw); err == nil {
+				raw = d
+			}
+		}
+		if decode && !strings.HasSuffix(strings.ToLower(raw), ".torrent") {
+			return
+		}
+		ref, err := base.Parse(raw)
+		if err != nil || (ref.Scheme != "http" && ref.Scheme != "https") {
+			return
+		}
+		u := ref.String()
+		if seen[u] {
+			return
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	for _, m := range torrentLinkRe.FindAllString(html, -1) {
+		add(m, false)
+	}
+	for _, m := range torrentParamRe.FindAllStringSubmatch(html, -1) {
+		add(m[1], true)
+	}
+	return out
 }
 
 // PickLatest выбирает magnet для применения:

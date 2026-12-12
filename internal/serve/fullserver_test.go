@@ -80,7 +80,7 @@ func newFullServer(t *testing.T) *fullServer {
 	opdsSrv.Register(mux)
 	webSrv := web.NewServer(st, cv, cfg)
 	webSrv.SetTorrentEngine(torrent.NewEngine(st, cfg, log))
-	webSrv.SetRutrackerWatcher(rutracker.NewWatcher(st, log))
+	webSrv.SetRutrackerWatcher(rutracker.NewWatcher(st, cfg, log))
 	webSrv.Register(mux)
 	return &fullServer{t: t, st: st, cfg: cfg, rootLib: rootLib, Handler: opdsSrv.Handler(mux), Man: man}
 }
@@ -416,8 +416,8 @@ func TestFullServerAdminFlow(t *testing.T) {
 		} `json:"items"`
 	}
 	fs.decode(fs.getAs("/api/admin/settings", cookie), &list)
-	if len(list.Items) != 50 {
-		t.Fatalf("settings = %d, want 50", len(list.Items))
+	if len(list.Items) != 51 {
+		t.Fatalf("settings = %d, want 51", len(list.Items))
 	}
 	restart := 0
 	seen := map[string]bool{}

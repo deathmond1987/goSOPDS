@@ -1,12 +1,14 @@
 package rutracker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,18 +16,22 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"gosopds/internal/config"
 	"gosopds/internal/store"
 )
 
 type fakeRutracker struct {
-	mu        sync.Mutex
-	password  string
-	cookie    string
-	body      string
-	status    int
-	logins    int
-	topicReqs int
+	mu            sync.Mutex
+	password      string
+	cookie        string
+	body          string
+	status        int
+	torrentStatus int
+	logins        int
+	topicReqs     int
 }
+
+var torrentFixture = []byte("d8:announce33:http://tracker.example.org4:infod4:name9:TestPack12:piece lengthe")
 
 func (f *fakeRutracker) Handler(t *testing.T) http.Handler {
 	mux := http.NewServeMux()
@@ -59,6 +65,24 @@ func (f *fakeRutracker) Handler(t *testing.T) http.Handler {
 		w.WriteHeader(status)
 		fmt.Fprint(w, body)
 	})
+	dlHandler := func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		status := f.torrentStatus
+		f.mu.Unlock()
+		ck, err := r.Cookie(cookieName)
+		if err != nil || ck.Value != f.expectedCookie() {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if status != 0 {
+			http.Error(w, "boom", status)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-bittorrent")
+		_, _ = w.Write(torrentFixture)
+	}
+	mux.HandleFunc("/forum/dl.php", dlHandler)
+	mux.HandleFunc("/dl.php", dlHandler)
 	return mux
 }
 
@@ -112,9 +136,136 @@ func topicHTML(hash string) string {
 	return `<html><body><div class="content"><a href="` + magnetFor(hash) + `">magnet</a></div></body></html>`
 }
 
-func newWatcher(t *testing.T, st *store.Store) (*Watcher, *[]string) {
+func topicHTMLWithTorrent(hash string) string {
+	return topicHTML(hash) + `<a href="../../dl.php?t=5462398">Скачать торрент</a>`
+}
+
+func TestWatcherTorrentFileApply(t *testing.T) {
+	st := newTestStore(t)
+	dataDir := t.TempDir()
+	f := &fakeRutracker{cookie: "MANUAL", body: topicHTMLWithTorrent(hashA), status: 200}
+	srv := httptest.NewServer(f.Handler(t))
+	defer srv.Close()
+
+	setSetting(t, st, "GOSOPDS_RUTRACKER_URL", srv.URL+"/forum/viewtopic.php?t=5462398")
+	setSetting(t, st, "GOSOPDS_RUTRACKER_COOKIE", "MANUAL")
+
+	w, applied := newWatcher(t, st, dataDir)
+	if err := w.Check(context.Background()); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(*applied) != 1 {
+		t.Fatalf("applied = %v", *applied)
+	}
+	wantPath := filepath.Join(dataDir, "rutracker", "5462398-"+hashA+".torrent")
+	if got := getSetting(t, st, "GOSOPDS_TORRENT_TORRENT"); got != wantPath {
+		t.Errorf("torrent path setting = %q, want %q", got, wantPath)
+	}
+	data, err := os.ReadFile(wantPath)
+	if err != nil {
+		t.Fatalf("torrent file not written: %v", err)
+	}
+	if !bytes.Equal(data, torrentFixture) {
+		t.Errorf("torrent file content mismatch")
+	}
+	if got := getSetting(t, st, magnetKey); got != magnetFor(hashA) {
+		t.Errorf("magnet = %q", got)
+	}
+	status := w.Status()
+	if status.TorrentFile != wantPath || status.Warning != "" {
+		t.Errorf("status = %+v", status)
+	}
+}
+
+func TestWatcherTorrentFallbackToMagnet(t *testing.T) {
+	st := newTestStore(t)
+	dataDir := t.TempDir()
+	// в теме нет ссылки на .torrent — применяем только магнит
+	f := &fakeRutracker{cookie: "MANUAL", body: topicHTML(hashA), status: 200}
+	srv := httptest.NewServer(f.Handler(t))
+	defer srv.Close()
+
+	setSetting(t, st, "GOSOPDS_RUTRACKER_URL", srv.URL+"/forum/viewtopic.php?t=5462398")
+	setSetting(t, st, "GOSOPDS_RUTRACKER_COOKIE", "MANUAL")
+
+	w, _ := newWatcher(t, st, dataDir)
+	if err := w.Check(context.Background()); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if got := getSetting(t, st, magnetKey); got != magnetFor(hashA) {
+		t.Errorf("magnet = %q", got)
+	}
+	if got := getSetting(t, st, "GOSOPDS_TORRENT_TORRENT"); got != "" {
+		t.Errorf("torrent path must stay empty, got %q", got)
+	}
+	if w.Status().TorrentFile != "" {
+		t.Error("status torrent_file must be empty")
+	}
+}
+
+func TestWatcherTorrentDownloadFails(t *testing.T) {
+	st := newTestStore(t)
+	dataDir := t.TempDir()
+	f := &fakeRutracker{cookie: "MANUAL", body: topicHTMLWithTorrent(hashA), status: 200, torrentStatus: 500}
+	srv := httptest.NewServer(f.Handler(t))
+	defer srv.Close()
+
+	setSetting(t, st, "GOSOPDS_RUTRACKER_URL", srv.URL+"/forum/viewtopic.php?t=5462398")
+	setSetting(t, st, "GOSOPDS_RUTRACKER_COOKIE", "MANUAL")
+
+	w, applied := newWatcher(t, st, dataDir)
+	if err := w.Check(context.Background()); err != nil {
+		t.Fatalf("check must fall back to magnet without error, got %v", err)
+	}
+	if len(*applied) != 1 || getSetting(t, st, magnetKey) != magnetFor(hashA) {
+		t.Error("magnet must still be applied")
+	}
+	if got := getSetting(t, st, "GOSOPDS_TORRENT_TORRENT"); got != "" {
+		t.Errorf("torrent path must stay empty, got %q", got)
+	}
+	st2 := w.Status()
+	if !strings.Contains(st2.Warning, ".torrent") {
+		t.Errorf("warning = %q, want .torrent hint", st2.Warning)
+	}
+}
+
+func TestWatcherTorrentSettingOff(t *testing.T) {
+	st := newTestStore(t)
+	dataDir := t.TempDir()
+	f := &fakeRutracker{cookie: "MANUAL", body: topicHTMLWithTorrent(hashA), status: 200}
+	srv := httptest.NewServer(f.Handler(t))
+	defer srv.Close()
+
+	setSetting(t, st, "GOSOPDS_RUTRACKER_URL", srv.URL+"/forum/viewtopic.php?t=5462398")
+	setSetting(t, st, "GOSOPDS_RUTRACKER_COOKIE", "MANUAL")
+	setSetting(t, st, "GOSOPDS_RUTRACKER_TORRENT", "false")
+
+	w, _ := newWatcher(t, st, dataDir)
+	if err := w.Check(context.Background()); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if got := getSetting(t, st, "GOSOPDS_TORRENT_TORRENT"); got != "" {
+		t.Errorf("torrent path must stay empty when disabled, got %q", got)
+	}
+	if w.Status().TorrentFile != "" {
+		t.Error("status torrent_file must be empty")
+	}
+}
+
+func TestLoadSettingsTorrentFlag(t *testing.T) {
+	st := newTestStore(t)
+	if !LoadSettings(st).TorrentFile {
+		t.Error("torrent file must be enabled by default")
+	}
+	setSetting(t, st, "GOSOPDS_RUTRACKER_TORRENT", "false")
+	if LoadSettings(st).TorrentFile {
+		t.Error("torrent file must be disabled")
+	}
+}
+
+func newWatcher(t *testing.T, st *store.Store, dataDir string) (*Watcher, *[]string) {
 	t.Helper()
-	w := NewWatcher(st, slog.New(slog.NewTextHandler(testWriter{t}, nil)))
+	w := NewWatcher(st, config.Config{DataDir: dataDir}, slog.New(slog.NewTextHandler(testWriter{t}, nil)))
 	applied := &[]string{}
 	w.SetOnApply(func(m string) { *applied = append(*applied, m) })
 	return w, applied
@@ -137,7 +288,7 @@ func TestWatcherLoginAndApply(t *testing.T) {
 	setSetting(t, st, "GOSOPDS_RUTRACKER_USERNAME", "user")
 	setSetting(t, st, "GOSOPDS_RUTRACKER_PASSWORD", "secret")
 
-	w, applied := newWatcher(t, st)
+	w, applied := newWatcher(t, st, t.TempDir())
 	if err := w.Check(context.Background()); err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -193,7 +344,7 @@ func TestWatcherManualCookie(t *testing.T) {
 	setSetting(t, st, "GOSOPDS_RUTRACKER_URL", srv.URL+"/forum/viewtopic.php?t=5462398")
 	setSetting(t, st, "GOSOPDS_RUTRACKER_COOKIE", "MANUAL")
 
-	w, _ := newWatcher(t, st)
+	w, _ := newWatcher(t, st, t.TempDir())
 	if err := w.Check(context.Background()); err != nil {
 		t.Fatalf("check with manual cookie: %v", err)
 	}
@@ -213,7 +364,7 @@ func TestWatcherNoAuthFails(t *testing.T) {
 
 	setSetting(t, st, "GOSOPDS_RUTRACKER_URL", srv.URL+"/forum/viewtopic.php?t=5462398")
 
-	w, applied := newWatcher(t, st)
+	w, applied := newWatcher(t, st, t.TempDir())
 	err := w.Check(context.Background())
 	if err == nil {
 		t.Fatal("expected error without cookie/credentials")
@@ -242,7 +393,7 @@ func TestWatcherBadCredentials(t *testing.T) {
 	setSetting(t, st, "GOSOPDS_RUTRACKER_USERNAME", "user")
 	setSetting(t, st, "GOSOPDS_RUTRACKER_PASSWORD", "wrong")
 
-	w, _ := newWatcher(t, st)
+	w, _ := newWatcher(t, st, t.TempDir())
 	err := w.Check(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "вход не выполнен") {
 		t.Fatalf("expected login error, got %v", err)
@@ -259,7 +410,7 @@ func TestWatcherAutoApplyOff(t *testing.T) {
 	setSetting(t, st, "GOSOPDS_RUTRACKER_COOKIE", "MANUAL")
 	setSetting(t, st, "GOSOPDS_RUTRACKER_AUTOAPPLY", "false")
 
-	w, applied := newWatcher(t, st)
+	w, applied := newWatcher(t, st, t.TempDir())
 	err := w.Check(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "автоприменение выключено") {
 		t.Fatalf("expected autoapply-off error, got %v", err)
@@ -271,7 +422,7 @@ func TestWatcherAutoApplyOff(t *testing.T) {
 
 func TestWatcherNoURL(t *testing.T) {
 	st := newTestStore(t)
-	w, _ := newWatcher(t, st)
+	w, _ := newWatcher(t, st, t.TempDir())
 	if err := w.Check(context.Background()); err == nil {
 		t.Fatal("expected error without URL")
 	}
@@ -286,7 +437,7 @@ func TestWatcherNoMagnets(t *testing.T) {
 	setSetting(t, st, "GOSOPDS_RUTRACKER_URL", srv.URL+"/forum/viewtopic.php?t=1")
 	setSetting(t, st, "GOSOPDS_RUTRACKER_COOKIE", "MANUAL")
 
-	w, _ := newWatcher(t, st)
+	w, _ := newWatcher(t, st, t.TempDir())
 	err := w.Check(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "magnet") {
 		t.Fatalf("expected no-magnet error, got %v", err)

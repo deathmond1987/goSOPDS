@@ -91,6 +91,41 @@ func TestExtractMagnetsNone(t *testing.T) {
 	}
 }
 
+func TestExtractTorrentLinks(t *testing.T) {
+	html := `<html><body>
+<a href="../../dl.php?t=42">Скачать торрент</a>
+<a href="/forum/dl.php?t=42&amp;foo=1">торрент</a>
+<a href="https://mirror.example/dl.php?t=7">зеркало</a>
+<a href="forum/l.php?u=https%3A%2F%2Ffiles.example%2Fpack.torrent">прямой</a>
+<a href="forum/l.php?u=magnet%3A%3Fxt%3Durn%3Abtih%3A` + hashA + `">магнит не трогать</a>
+</body></html>`
+	got := ExtractTorrentLinks(html, "http://srv/forum/viewtopic.php?t=42")
+	want := []string{
+		"http://srv/dl.php?t=42",
+		"http://srv/forum/dl.php?t=42&foo=1",
+		"https://mirror.example/dl.php?t=7",
+		"https://files.example/pack.torrent",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d links, want %d: %v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("link[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestExtractTorrentLinksNone(t *testing.T) {
+	got := ExtractTorrentLinks(`<a href="magnet:?xt=urn:btih:`+hashA+`">m</a>`, "http://srv/forum/viewtopic.php?t=42")
+	if len(got) != 0 {
+		t.Errorf("expected none, got %v", got)
+	}
+	if got := ExtractTorrentLinks(`<a href="dl.php?t=1">x</a>`, "not a url"); got != nil {
+		t.Errorf("invalid topic URL must yield nil, got %v", got)
+	}
+}
+
 func TestPickLatest(t *testing.T) {
 	found := []MagnetRef{
 		{Magnet: "m1", Hash: hashA},

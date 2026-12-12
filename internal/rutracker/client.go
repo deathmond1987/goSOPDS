@@ -48,34 +48,70 @@ func (w *Watcher) fetchTopic(ctx context.Context, s Settings, topicURL string) (
 }
 
 func getHTML(ctx context.Context, client *http.Client, topicURL, cookie string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, topicURL, nil)
+	data, err := getFile(ctx, client, topicURL, cookie)
 	if err != nil {
 		return "", err
 	}
+	return string(data), nil
+}
+
+func getFile(ctx context.Context, client *http.Client, rawURL, cookie string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) gosopds-rutracker-watcher")
-	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/x-bittorrent,*/*")
 	if cookie != "" {
 		req.Header.Set("Cookie", cookieName+"="+cookie)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusForbidden {
-		return "", fmt.Errorf("rutracker: 403 Forbidden — нужна авторизация (обнови логин/пароль или bb_data)")
+		return nil, fmt.Errorf("rutracker: 403 Forbidden — нужна авторизация (обнови логин/пароль или bb_data)")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("rutracker: unexpected status %d", resp.StatusCode)
+		return nil, fmt.Errorf("rutracker: unexpected status %d", resp.StatusCode)
 	}
 	if loc := resp.Request.URL.String(); strings.Contains(loc, "login.php") {
-		return "", fmt.Errorf("rutracker: редирект на страницу входа — кука недействительна")
+		return nil, fmt.Errorf("rutracker: редирект на страницу входа — кука недействительна")
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodySize))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return string(body), nil
+	return body, nil
+}
+
+// fetchFile скачивает файл ( .torrent) с авторизацией и повтором при 403.
+func (w *Watcher) fetchFile(ctx context.Context, s Settings, fileURL string) ([]byte, error) {
+	client := w.newClient(s.Proxy, nil)
+	cookie := strings.TrimSpace(s.Cookie)
+	if cookie == "" {
+		cookie = w.sessionCookie()
+	}
+	data, err := getFile(ctx, client, fileURL, cookie)
+	if err == nil {
+		return data, nil
+	}
+	if s.Username == "" || s.Password == "" {
+		return nil, fmt.Errorf("rutracker: %w (нужны логин/пароль или кука bb_data)", err)
+	}
+	jar, err := w.login(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	w.mu.Lock()
+	w.cookie = jar
+	w.mu.Unlock()
+	data, err = getFile(ctx, client, fileURL, jar)
+	if err != nil {
+		return nil, fmt.Errorf("rutracker: %w", err)
+	}
+	return data, nil
 }
 
 // login выполняет POST login.php и возвращает значение куки bb_data.
