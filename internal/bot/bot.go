@@ -181,6 +181,7 @@ func (b *Bot) handleUpdate(ctx context.Context, api *apiClient, bs botSettings, 
 	if u.Message != nil {
 		chatID := u.Message.Chat.ID
 		userID := u.Message.From.ID
+		recordChat(b.st, chatID, userID)
 		text := strings.TrimSpace(u.Message.Text)
 		if strings.HasPrefix(text, "/") {
 			b.command(api, bs, chatID, userID, text)

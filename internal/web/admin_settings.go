@@ -77,6 +77,7 @@ var settingRegistry = []settingDef{
 	{Key: "GOSOPDS_RUTRACKER_INTERVAL", Default: "300", Type: "int", Desc: "Интервал опроса темы, секунд (мин 60)"},
 	{Key: "GOSOPDS_RUTRACKER_AUTOAPPLY", Default: "true", Type: "bool", Desc: "Автоматически применять новый magnet в GOSOPDS_TORRENT_MAGNET (дельта-докачка)"},
 	{Key: "GOSOPDS_RUTRACKER_TORRENT", Default: "true", Type: "bool", Desc: "Скачивать .torrent из темы и использовать его (приоритет над magnet)"},
+	{Key: "GOSOPDS_RUTRACKER_NOTIFY", Default: "true", Type: "bool", Desc: "Отправлять уведомления в Telegram: повторный вход rutracker и обнаружение обновления раздачи"},
 }
 
 func settingDefByKey(key string) (settingDef, bool) {

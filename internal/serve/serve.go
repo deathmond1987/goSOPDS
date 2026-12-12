@@ -128,6 +128,13 @@ func Run(ctx context.Context, args []string) error {
 	webSrv.SetTorrentEngine(trEngine)
 	rtWatcher := rutracker.NewWatcher(st, cfg, log)
 	rtWatcher.SetOnApply(func(string) { go func() { _ = trEngine.Resync(context.Background()) }() })
+	rtWatcher.SetNotifier(func(text string) {
+		go func() {
+			if errs := bot.Notify(st, cfg, text); len(errs) > 0 {
+				log.Warn("rutracker: не удалось отправить уведомление в telegram", "errors", errs)
+			}
+		}()
+	})
 	go rtWatcher.Run(ctx)
 	webSrv.SetRutrackerWatcher(rtWatcher)
 	webSrv.Register(mux)

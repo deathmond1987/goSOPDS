@@ -36,6 +36,7 @@ type Settings struct {
 	Interval    time.Duration
 	AutoApply   bool
 	TorrentFile bool
+	Notify      bool
 	Proxy       string
 }
 
@@ -60,6 +61,7 @@ func LoadSettings(st *store.Store) Settings {
 		getBool(b, "GOSOPDS_RUTRACKER_ENABLE", &s.Enabled, false)
 		getBool(b, "GOSOPDS_RUTRACKER_AUTOAPPLY", &s.AutoApply, true)
 		getBool(b, "GOSOPDS_RUTRACKER_TORRENT", &s.TorrentFile, true)
+		getBool(b, "GOSOPDS_RUTRACKER_NOTIFY", &s.Notify, true)
 		get("GOSOPDS_RUTRACKER_INTERVAL", &interval)
 		return nil
 	})
@@ -99,10 +101,11 @@ func getBool(b *bolt.Bucket, key string, dst *bool, def bool) {
 }
 
 type Watcher struct {
-	st      *store.Store
-	cfg     config.Config
-	log     *slog.Logger
-	onApply func(magnet string)
+	st       *store.Store
+	cfg      config.Config
+	log      *slog.Logger
+	onApply  func(magnet string)
+	notifyFn func(text string)
 
 	mu          sync.Mutex
 	cookie      string
@@ -132,6 +135,23 @@ func (w *Watcher) SetOnApply(fn func(magnet string)) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.onApply = fn
+}
+
+// SetNotifier задаёт функцию отправки уведомлений (например, в Telegram).
+func (w *Watcher) SetNotifier(fn func(text string)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.notifyFn = fn
+}
+
+func (w *Watcher) notify(s Settings, text string) {
+	w.mu.Lock()
+	fn := w.notifyFn
+	w.mu.Unlock()
+	if fn == nil || !s.Notify {
+		return
+	}
+	fn(text)
 }
 
 func (w *Watcher) Run(ctx context.Context) {
@@ -261,7 +281,7 @@ func (w *Watcher) Check(ctx context.Context) error {
 	}
 
 	w.checks++
-	body, err := w.fetchTopic(ctx, s, topicURL)
+	body, err := w.fetchTopic(ctx, s, topicURL, topicID)
 	if err != nil {
 		w.recordFail(err)
 		return err
@@ -294,6 +314,7 @@ func (w *Watcher) Check(ctx context.Context) error {
 
 	if !s.AutoApply {
 		w.recordOK("")
+		w.notify(s, fmt.Sprintf("rutracker: тема t=%s — найдено обновление раздачи (infohash %s), автоприменение выключено", topicID, pick.Hash))
 		return fmt.Errorf("rutracker: обнаружен новый magnet (%s), автоприменение выключено", pick.Hash)
 	}
 
@@ -335,6 +356,13 @@ func (w *Watcher) Check(ctx context.Context) error {
 	w.mu.Unlock()
 	w.log.Info("rutracker: magnet применён, запуск дельта-синхронизации",
 		"infohash", pick.Hash, "torrent_file", torrentPath)
+	if torrentPath != "" {
+		w.notify(s, fmt.Sprintf("rutracker: тема t=%s — обновление раздачи применено: infohash %s, скачан .torrent %s, начата дельта-докачка", topicID, pick.Hash, torrentPath))
+	} else if warn != "" {
+		w.notify(s, fmt.Sprintf("rutracker: тема t=%s — обновление раздачи применено (infohash %s), но %s", topicID, pick.Hash, warn))
+	} else {
+		w.notify(s, fmt.Sprintf("rutracker: тема t=%s — обновление раздачи применено: infohash %s, начата дельта-докачка", topicID, pick.Hash))
+	}
 	if onApply != nil {
 		onApply(pick.Magnet)
 	}

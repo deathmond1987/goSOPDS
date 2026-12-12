@@ -18,8 +18,8 @@ const (
 
 // fetchTopic скачивает HTML темы. Кука bb_data берётся из ручной настройки или
 // сессии; при 403/редиректе на login.php выполняется вход по логину/паролю и
-// повтор ONE раз.
-func (w *Watcher) fetchTopic(ctx context.Context, s Settings, topicURL string) (string, error) {
+// повтор один раз. О событиях авторизации отправляет уведомления.
+func (w *Watcher) fetchTopic(ctx context.Context, s Settings, topicURL, topicID string) (string, error) {
 	client := w.newClient(s.Proxy, nil)
 	cookie := strings.TrimSpace(s.Cookie)
 	if cookie == "" {
@@ -30,17 +30,21 @@ func (w *Watcher) fetchTopic(ctx context.Context, s Settings, topicURL string) (
 		return body, nil
 	}
 	if s.Username == "" || s.Password == "" {
+		w.notify(s, fmt.Sprintf("rutracker: тема t=%s — нужен вход, но логин/пароль не заданы (%v). Укажите GOSOPDS_RUTRACKER_USERNAME/PASSWORD или куку bb_data", topicID, err))
 		return "", fmt.Errorf("rutracker: %w (нужны логин/пароль или кука bb_data)", err)
 	}
-	w.log.Info("rutracker: требуется авторизация, выполняю вход по логину/паролю")
-	jar, err := w.login(ctx, s)
+	w.log.Info("rutracker: требуется авторизация, выполняю вход по логину/паролю", "topic_id", topicID)
+	w.notify(s, fmt.Sprintf("rutracker: тема t=%s — сессия недействительна, выполняю повторный вход по логину/паролю", topicID))
+	cookieVal, err := w.login(ctx, s)
 	if err != nil {
+		w.notify(s, fmt.Sprintf("rutracker: тема t=%s — повторный вход не выполнен: %v. Проверьте логин/пароль (возможна капча)", topicID, err))
 		return "", err
 	}
 	w.mu.Lock()
-	w.cookie = jar
+	w.cookie = cookieVal
 	w.mu.Unlock()
-	body, err = getHTML(ctx, client, topicURL, jar)
+	w.notify(s, fmt.Sprintf("rutracker: тема t=%s — повторный вход выполнен, кука bb_data обновлена", topicID))
+	body, err = getHTML(ctx, client, topicURL, cookieVal)
 	if err != nil {
 		return "", fmt.Errorf("rutracker: %w", err)
 	}

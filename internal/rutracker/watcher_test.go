@@ -457,3 +457,140 @@ func TestLoadSettingsIntervalClamp(t *testing.T) {
 		t.Errorf("interval = %v, want 900s", s.Interval)
 	}
 }
+
+func captureNotes(w *Watcher) *[]string {
+	notes := &[]string{}
+	w.SetNotifier(func(text string) { *notes = append(*notes, text) })
+	return notes
+}
+
+func noteContains(notes []string, substr string) bool {
+	for _, n := range notes {
+		if strings.Contains(n, substr) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestWatcherNotifyReLoginAndUpdate(t *testing.T) {
+	st := newTestStore(t)
+	f := &fakeRutracker{password: "secret", cookie: "SESS", body: topicHTML(hashA), status: 200}
+	srv := httptest.NewServer(f.Handler(t))
+	defer srv.Close()
+
+	setSetting(t, st, "GOSOPDS_RUTRACKER_URL", srv.URL+"/forum/viewtopic.php?t=5462398")
+	setSetting(t, st, "GOSOPDS_RUTRACKER_USERNAME", "user")
+	setSetting(t, st, "GOSOPDS_RUTRACKER_PASSWORD", "secret")
+
+	w, _ := newWatcher(t, st, t.TempDir())
+	notes := captureNotes(w)
+	if err := w.Check(context.Background()); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	all := *notes
+	if !noteContains(all, "повторный вход выполнен") {
+		t.Errorf("expected relogin notification, got %v", all)
+	}
+	if !noteContains(all, "обновление раздачи применено") || !noteContains(all, hashA) {
+		t.Errorf("expected update notification with hash, got %v", all)
+	}
+}
+
+func TestWatcherNotifyTorrentApply(t *testing.T) {
+	st := newTestStore(t)
+	f := &fakeRutracker{cookie: "MANUAL", body: topicHTMLWithTorrent(hashA), status: 200}
+	srv := httptest.NewServer(f.Handler(t))
+	defer srv.Close()
+
+	setSetting(t, st, "GOSOPDS_RUTRACKER_URL", srv.URL+"/forum/viewtopic.php?t=5462398")
+	setSetting(t, st, "GOSOPDS_RUTRACKER_COOKIE", "MANUAL")
+
+	w, _ := newWatcher(t, st, t.TempDir())
+	notes := captureNotes(w)
+	if err := w.Check(context.Background()); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	all := *notes
+	if !noteContains(all, "скачан .torrent") {
+		t.Errorf("expected torrent notification, got %v", all)
+	}
+}
+
+func TestWatcherNotifyOff(t *testing.T) {
+	st := newTestStore(t)
+	f := &fakeRutracker{cookie: "MANUAL", body: topicHTML(hashA), status: 200}
+	srv := httptest.NewServer(f.Handler(t))
+	defer srv.Close()
+
+	setSetting(t, st, "GOSOPDS_RUTRACKER_URL", srv.URL+"/forum/viewtopic.php?t=5462398")
+	setSetting(t, st, "GOSOPDS_RUTRACKER_COOKIE", "MANUAL")
+	setSetting(t, st, "GOSOPDS_RUTRACKER_NOTIFY", "false")
+
+	w, _ := newWatcher(t, st, t.TempDir())
+	notes := captureNotes(w)
+	if err := w.Check(context.Background()); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if len(*notes) != 0 {
+		t.Errorf("notify off must not send messages, got %v", *notes)
+	}
+}
+
+func TestWatcherNotifyNoCredentials(t *testing.T) {
+	st := newTestStore(t)
+	f := &fakeRutracker{cookie: "SESS", body: topicHTML(hashA), status: 200}
+	srv := httptest.NewServer(f.Handler(t))
+	defer srv.Close()
+
+	setSetting(t, st, "GOSOPDS_RUTRACKER_URL", srv.URL+"/forum/viewtopic.php?t=5462398")
+
+	w, _ := newWatcher(t, st, t.TempDir())
+	notes := captureNotes(w)
+	if err := w.Check(context.Background()); err == nil {
+		t.Fatal("expected error without credentials")
+	}
+	if !noteContains(*notes, "нужен вход, но логин/пароль не заданы") {
+		t.Errorf("expected credentials notification, got %v", *notes)
+	}
+}
+
+func TestWatcherNotifyLoginFails(t *testing.T) {
+	st := newTestStore(t)
+	f := &fakeRutracker{password: "secret", cookie: "SESS", body: topicHTML(hashA), status: 200}
+	srv := httptest.NewServer(f.Handler(t))
+	defer srv.Close()
+
+	setSetting(t, st, "GOSOPDS_RUTRACKER_URL", srv.URL+"/forum/viewtopic.php?t=5462398")
+	setSetting(t, st, "GOSOPDS_RUTRACKER_USERNAME", "user")
+	setSetting(t, st, "GOSOPDS_RUTRACKER_PASSWORD", "wrong")
+
+	w, _ := newWatcher(t, st, t.TempDir())
+	notes := captureNotes(w)
+	if err := w.Check(context.Background()); err == nil {
+		t.Fatal("expected login error")
+	}
+	if !noteContains(*notes, "повторный вход не выполнен") {
+		t.Errorf("expected login failure notification, got %v", *notes)
+	}
+}
+
+func TestWatcherNotifyAutoApplyOff(t *testing.T) {
+	st := newTestStore(t)
+	f := &fakeRutracker{cookie: "MANUAL", body: topicHTML(hashA), status: 200}
+	srv := httptest.NewServer(f.Handler(t))
+	defer srv.Close()
+
+	setSetting(t, st, "GOSOPDS_RUTRACKER_URL", srv.URL+"/forum/viewtopic.php?t=5462398")
+	setSetting(t, st, "GOSOPDS_RUTRACKER_COOKIE", "MANUAL")
+	setSetting(t, st, "GOSOPDS_RUTRACKER_AUTOAPPLY", "false")
+
+	w, _ := newWatcher(t, st, t.TempDir())
+	notes := captureNotes(w)
+	if err := w.Check(context.Background()); err == nil {
+		t.Fatal("expected error when autoapply off")
+	}
+	if !noteContains(*notes, "автоприменение выключено") {
+		t.Errorf("expected autoapply-off notification, got %v", *notes)
+	}
+}
