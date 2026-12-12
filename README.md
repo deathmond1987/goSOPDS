@@ -27,7 +27,7 @@ services:
       GOSOPDS_ROOT_LIB: /library
     volumes:
       - gosopds-data:/data
-      - /path/to/library:/library:ro
+      - /path/to/library:/library
     restart: unless-stopped
 
 volumes:
