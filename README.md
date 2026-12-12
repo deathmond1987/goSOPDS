@@ -49,3 +49,17 @@ CGO_ENABLED=0 go build -o gosopds ./cmd/gosopds
 ```
 
 `docker build` собирает SPA и встраивает её в бинарь автоматически.
+
+## Образ и бинарники
+
+При пуше тега `v*` GitHub Actions прогоняет тесты и публикует:
+
+- docker-образ `ghcr.io/deathmond1987/gosopds` (linux/amd64, linux/arm64; теги `latest`, `X.Y.Z`, `X.Y`, `X`):
+
+  ```bash
+  docker pull ghcr.io/deathmond1987/gosopds:latest
+  ```
+
+- stripped-бинарники в Releases: `gosopds-linux-{amd64,arm64,armv7}.tar.gz` и `sha256sums.txt` (armv7 — 32-битный ARM, GOARM=7).
+
+Релиз: `git tag v1.2.3 && git push origin v1.2.3` — версия бинарника и образа проставляется из тега.

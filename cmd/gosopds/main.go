@@ -15,7 +15,7 @@ import (
 	"gosopds/internal/util"
 )
 
-const version = "0.2.0-dev"
+var version = "0.2.0-dev"
 
 func main() {
 	cmd := "serve"
