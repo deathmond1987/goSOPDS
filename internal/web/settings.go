@@ -10,7 +10,7 @@ import (
 	"gosopds/internal/store"
 )
 
-const appVersion = "0.2.0-dev"
+const appVersion = "0.2.1"
 
 type webSettings struct {
 	title         string
