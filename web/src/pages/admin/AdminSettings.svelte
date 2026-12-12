@@ -1,0 +1,34 @@
+<script>
+  import { api } from '../../api.js'
+  import SettingsGroup from './SettingsGroup.svelte'
+
+  let items = $state([])
+  let error = $state('')
+
+  function hidden(key) {
+    return key.startsWith('GOSOPDS_TORRENT_') || key.startsWith('GOSOPDS_TELEBOT_')
+  }
+
+  async function load() {
+    try {
+      const d = await api.adminSettings()
+      items = d.items.filter((it) => !hidden(it.key))
+      error = ''
+    } catch (e) {
+      error = e.message
+    }
+  }
+
+  $effect(() => {
+    load()
+  })
+</script>
+
+{#if error}
+  <div class="card">Ошибка: {error}</div>
+{:else if !items.length}
+  <div class="card">Загрузка...</div>
+{:else}
+  <p class="muted">Настройки Telegram-бота и torrent вынесены на отдельные вкладки.</p>
+  <SettingsGroup {items} onChanged={load} />
+{/if}

@@ -1,0 +1,642 @@
+package bot
+
+import (
+	"crypto/md5"
+	"encoding/hex"
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+const (
+	maxMessageLength    = 4000
+	lineAnnotationLimit = 200
+	defaultSeriesPage   = 10
+)
+
+var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
+
+type bookInfo struct {
+	UID             string
+	Title           string
+	Name            string
+	Author          string
+	Series          string
+	Genre           string
+	Year            string
+	PublicationDate string
+	Annotation      string
+	Size            int64
+	Ext             string
+	Language        string
+	Lang            string
+	Serno           int
+}
+
+type searchResultItem struct {
+	Type string
+	Name string
+	Data []bookInfo
+}
+
+type seriesItem struct {
+	Series    string
+	BookCount int
+	Books     []bookInfo
+}
+
+type groupedResults struct {
+	Title  []bookInfo
+	Author []bookInfo
+	Series []seriesItem
+}
+
+type formattedResult struct {
+	Text         string
+	HasMorePages bool
+	TotalBooks   int
+	CurrentPage  int
+}
+
+type formatter struct {
+	booksPerPage    int
+	maxAnnotation   int
+	seriesHashCache map[string]string
+	queryHashCache  map[string]string
+}
+
+func newFormatter(booksPerPage, maxAnnotation int) *formatter {
+	if booksPerPage <= 0 {
+		booksPerPage = defaultSeriesPage
+	}
+	if maxAnnotation <= 0 {
+		maxAnnotation = defaultMaxAnnotation
+	}
+	return &formatter{
+		booksPerPage:    booksPerPage,
+		maxAnnotation:   maxAnnotation,
+		seriesHashCache: map[string]string{},
+		queryHashCache:  map[string]string{},
+	}
+}
+
+func (f *formatter) clearCache() {
+	f.seriesHashCache = map[string]string{}
+	f.queryHashCache = map[string]string{}
+}
+
+func (f *formatter) seriesNameByHash(hash string) string {
+	return f.seriesHashCache[hash]
+}
+
+func (f *formatter) queryByHash(hash string) string {
+	return f.queryHashCache[hash]
+}
+
+func escapeHTML(text string) string {
+	if text == "" {
+		return ""
+	}
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#039;")
+	return r.Replace(text)
+}
+
+func cleanHTMLTags(html string) string {
+	if html == "" {
+		return ""
+	}
+	out := htmlTagRe.ReplaceAllString(html, "")
+	r := strings.NewReplacer("&nbsp;", " ", "&amp;", "&", "&lt;", "<", "&gt;", ">", "&quot;", `"`, "&#39;", "'")
+	out = r.Replace(out)
+	return strings.TrimSpace(out)
+}
+
+func formatFileSize(size int64) string {
+	if size <= 0 {
+		return "0B"
+	}
+	kb := float64(size) / 1024
+	unit := "KB"
+	if kb > 1024 {
+		kb = kb / 1024
+		unit = "MB"
+	}
+	return strconv.FormatFloat(math.Round(kb), 'f', 0, 64) + unit
+}
+
+func formatMimeType(ext string) string {
+	mimes := map[string]string{
+		"fb2":  "application/x-fictionbook+xml",
+		"epub": "application/epub+zip",
+		"mobi": "application/x-mobipocket-ebook",
+		"pdf":  "application/pdf",
+		"txt":  "text/plain",
+		"rtf":  "application/rtf",
+		"doc":  "application/msword",
+		"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+		"html": "text/html",
+		"htm":  "text/html",
+		"zip":  "application/zip",
+		"rar":  "application/x-rar-compressed",
+		"7z":   "application/x-7z-compressed",
+	}
+	if m, ok := mimes[strings.ToLower(ext)]; ok {
+		return m
+	}
+	return "application/octet-stream"
+}
+
+var languageNames = map[string]string{
+	"ru": "Русский",
+	"en": "Английский",
+	"de": "Немецкий",
+	"fr": "Французский",
+	"es": "Испанский",
+	"it": "Итальянский",
+	"pl": "Польский",
+	"uk": "Украинский",
+	"be": "Белорусский",
+	"bg": "Болгарский",
+	"cs": "Чешский",
+	"da": "Датский",
+	"el": "Греческий",
+	"et": "Эстонский",
+	"fi": "Финский",
+	"hr": "Хорватский",
+	"hu": "Венгерский",
+	"is": "Исландский",
+	"ja": "Японский",
+	"ko": "Корейский",
+	"lt": "Литовский",
+	"lv": "Латышский",
+	"mk": "Македонский",
+	"mt": "Мальтийский",
+	"nl": "Голландский",
+	"no": "Норвежский",
+	"pt": "Португальский",
+	"ro": "Румынский",
+	"sk": "Словацкий",
+	"sl": "Словенский",
+	"sv": "Шведский",
+	"tr": "Турецкий",
+	"zh": "Китайский",
+}
+
+func (f *formatter) formatLanguage(language string) string {
+	clean := strings.TrimSpace(language)
+	if clean == "" {
+		return ""
+	}
+	if name, ok := languageNames[strings.ToLower(clean)]; ok {
+		return name
+	}
+	return escapeHTML(clean)
+}
+
+func (f *formatter) formatGenre(genre string, genreMap map[string]string) string {
+	if genre == "" {
+		return ""
+	}
+	var parts []string
+	for _, g := range strings.Split(genre, ",") {
+		g = strings.TrimSpace(g)
+		if name, ok := genreMap[g]; ok && name != "" {
+			parts = append(parts, name)
+			continue
+		}
+		parts = append(parts, g)
+	}
+	return escapeHTML(strings.Join(parts, " / "))
+}
+
+func (f *formatter) formatAuthor(author, searchType, query string) string {
+	if author == "" {
+		return ""
+	}
+	if searchType == "author" && query != "" {
+		return ""
+	}
+	if searchType == "mixed" && query != "" && strings.Contains(strings.ToLower(author), strings.ToLower(query)) {
+		return ""
+	}
+	authors := strings.Split(author, ",")
+	display := strings.Join(authors[:min(len(authors), 3)], ", ")
+	if len(authors) > 3 {
+		display += " и др."
+	}
+	return escapeHTML(display)
+}
+
+func (f *formatter) formatSeries(series string) string {
+	if series == "" {
+		return ""
+	}
+	clean := strings.TrimSpace(series)
+	if strings.HasPrefix(clean, "Серия:") {
+		clean = strings.TrimSpace(clean[6:])
+	}
+	return escapeHTML(clean)
+}
+
+func cutRunes(s string, maxLength int) string {
+	runes := []rune(s)
+	if len(runes) <= maxLength {
+		return s
+	}
+	if maxLength <= 3 {
+		return string(runes[:maxLength])
+	}
+	return string(runes[:maxLength-3]) + "..."
+}
+
+func (f *formatter) formatAnnotation(annotation string, maxLength int) string {
+	if annotation == "" {
+		return ""
+	}
+	clean := htmlTagRe.ReplaceAllString(annotation, "")
+	clean = strings.Join(strings.Fields(clean), " ")
+	return cutRunes(clean, maxLength)
+}
+
+func (f *formatter) formatBookLine(book bookInfo, number int, searchType, query string, genreMap map[string]string) string {
+	title := book.Title
+	if title == "" {
+		title = book.Name
+	}
+	if title == "" {
+		title = "Без названия"
+	}
+	author := f.formatAuthor(book.Author, searchType, query)
+	series := f.formatSeries(book.Series)
+	size := formatFileSize(book.Size)
+	ext := book.Ext
+	year := book.Year
+	publicationDate := book.PublicationDate
+	genre := f.formatGenre(book.Genre, genreMap)
+	annotation := book.Annotation
+
+	var line strings.Builder
+	if number >= 0 {
+		line.WriteString(strconv.Itoa(number) + ". ")
+	}
+	line.WriteString("📖 <b>" + escapeHTML(title) + "</b>")
+	if author != "" {
+		line.WriteString("\n👤 <b>Автор:</b> " + author)
+	}
+	if series != "" {
+		line.WriteString("\n📚 <b>Серия:</b> " + series)
+	}
+
+	var details []string
+	if searchType != "author" && searchType != "series" && searchType != "mixed" {
+		if size != "" && ext != "" {
+			details = append(details, size+", "+strings.ToUpper(ext))
+		}
+	}
+	if year != "" {
+		details = append(details, "📅 "+year)
+	} else if publicationDate != "" {
+		details = append(details, "📅 "+publicationDate)
+	}
+	if genre != "" {
+		details = append(details, "📂 "+genre)
+	}
+	languageToShow := book.Language
+	if languageToShow == "" {
+		languageToShow = book.Lang
+	}
+	if (searchType == "author" || searchType == "series" || searchType == "mixed") && languageToShow != "" {
+		if language := f.formatLanguage(languageToShow); language != "" {
+			details = append(details, "🌐 "+language)
+		}
+	}
+	if len(details) > 0 {
+		line.WriteString("\n📋 " + strings.Join(details, " | "))
+	}
+	if annotation != "" {
+		cleanAnnotation := cleanHTMLTags(annotation)
+		if r := []rune(cleanAnnotation); len(r) > lineAnnotationLimit {
+			cleanAnnotation = string(r[:lineAnnotationLimit]) + "..."
+		}
+		line.WriteString("\n📝 <i>" + escapeHTML(cleanAnnotation) + "</i>")
+	}
+	return line.String() + "\n\n"
+}
+
+func (f *formatter) groupResultsByType(results []searchResultItem) groupedResults {
+	var grouped groupedResults
+	for _, item := range results {
+		switch {
+		case item.Type == "author" && item.Data != nil:
+			grouped.Author = append(grouped.Author, item.Data...)
+		case item.Type == "series" && item.Data != nil:
+			grouped.Series = append(grouped.Series, seriesItem{
+				Series:    item.Name,
+				BookCount: len(item.Data),
+				Books:     item.Data,
+			})
+		case item.Type == "title" && item.Data != nil:
+			grouped.Title = append(grouped.Title, item.Data...)
+		}
+	}
+	return grouped
+}
+
+func (f *formatter) allBooks(grouped groupedResults) []bookInfo {
+	all := append([]bookInfo{}, grouped.Title...)
+	all = append(all, grouped.Author...)
+	for _, s := range grouped.Series {
+		all = append(all, s.Books...)
+	}
+	return all
+}
+
+func (f *formatter) formatSeriesInfo(series []seriesItem) string {
+	if len(series) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("📚 <b>Найденные серии:</b>\n")
+	for _, s := range series {
+		name := escapeHTML(s.Series)
+		sb.WriteString(fmt.Sprintf("• <b>%s</b> (%d книг)\n", name, s.BookCount))
+	}
+	return sb.String() + "\n"
+}
+
+func (f *formatter) authorSeriesOf(books []bookInfo) []seriesItem {
+	counts := map[string]int{}
+	var names []string
+	for _, book := range books {
+		name := strings.TrimSpace(book.Series)
+		if name == "" || name == book.Title {
+			continue
+		}
+		if _, ok := counts[name]; !ok {
+			names = append(names, name)
+		}
+		counts[name]++
+	}
+	sort.Strings(names)
+	out := make([]seriesItem, 0, len(names))
+	for _, name := range names {
+		out = append(out, seriesItem{Series: name, BookCount: counts[name]})
+	}
+	return out
+}
+
+func (f *formatter) formatAuthorSeriesInfo(items []seriesItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("📚 <b>Серии автора:</b>\n")
+	for _, s := range items {
+		sb.WriteString(fmt.Sprintf("• <b>%s</b> (%d книг)\n", escapeHTML(s.Series), s.BookCount))
+	}
+	return sb.String() + "\n"
+}
+
+func (f *formatter) formatSearchResults(results []searchResultItem, searchType, query string, page int, genreMap map[string]string) formattedResult {
+	var message strings.Builder
+	booksPerPage := f.booksPerPage
+	grouped := f.groupResultsByType(results)
+
+	if len(grouped.Series) > 0 {
+		message.WriteString(f.formatSeriesInfo(grouped.Series))
+	}
+	if searchType == "author" && page == 0 && len(grouped.Author) > 0 {
+		if authorSeries := f.authorSeriesOf(grouped.Author); len(authorSeries) > 0 {
+			message.WriteString(f.formatAuthorSeriesInfo(authorSeries))
+		}
+	}
+
+	allBooks := f.allBooks(grouped)
+	if len(allBooks) > 0 {
+		startIndex := page * booksPerPage
+		endIndex := startIndex + booksPerPage
+		if endIndex > len(allBooks) {
+			endIndex = len(allBooks)
+		}
+		booksToShow := allBooks[startIndex:endIndex]
+
+		message.WriteString(fmt.Sprintf("\n📚 <b>Найденные книги (%d-%d из %d):</b>\n\n", startIndex+1, endIndex, len(allBooks)))
+		for i := range booksToShow {
+			book := booksToShow[i]
+			bookNumber := startIndex + i + 1
+			bookLine := f.formatBookLine(book, bookNumber, searchType, query, genreMap)
+			if message.Len()+len(bookLine) > maxMessageLength {
+				message.WriteString("\n<i>(сообщение обрезано из-за ограничений Telegram)</i>")
+				break
+			}
+			message.WriteString(bookLine)
+		}
+		if len(allBooks) > booksPerPage {
+			message.WriteString(fmt.Sprintf("\n📄 <b>Страница %d из %d</b>", page+1, (len(allBooks)+booksPerPage-1)/booksPerPage))
+		}
+	} else {
+		message.WriteString("\n❌ <b>По запросу ничего не найдено</b>")
+	}
+
+	return formattedResult{
+		Text:         message.String(),
+		HasMorePages: len(allBooks) > (page+1)*booksPerPage,
+		TotalBooks:   len(allBooks),
+		CurrentPage:  page,
+	}
+}
+
+func sortSeriesBooks(books []bookInfo) {
+	sort.SliceStable(books, func(i, j int) bool {
+		a, b := books[i].Serno, books[j].Serno
+		if a == 0 {
+			a = math.MaxInt32
+		}
+		if b == 0 {
+			b = math.MaxInt32
+		}
+		if a != b {
+			return a < b
+		}
+		if books[i].Title != books[j].Title {
+			return books[i].Title < books[j].Title
+		}
+		return books[i].Ext < books[j].Ext
+	})
+}
+
+func (f *formatter) formatSeriesBooks(seriesBooks []bookInfo, seriesName string, page int, genreMap map[string]string) formattedResult {
+	sorted := append([]bookInfo{}, seriesBooks...)
+	sortSeriesBooks(sorted)
+
+	booksPerPage := defaultSeriesPage
+	startIndex := page * booksPerPage
+	endIndex := startIndex + booksPerPage
+	if endIndex > len(sorted) {
+		endIndex = len(sorted)
+	}
+	booksToShow := sorted[startIndex:endIndex]
+
+	var message strings.Builder
+	message.WriteString(fmt.Sprintf("📚 <b>Серия: %s</b>\n", escapeHTML(seriesName)))
+	message.WriteString(fmt.Sprintf("📖 Книги серии (всего %d):\n\n", len(sorted)))
+	for i := range booksToShow {
+		bookNumber := startIndex + i + 1
+		message.WriteString(f.formatBookLine(booksToShow[i], bookNumber, "series", "", genreMap))
+	}
+	if len(sorted) > booksPerPage {
+		message.WriteString(fmt.Sprintf("\n📄 <b>Страница %d из %d</b>", page+1, (len(sorted)+booksPerPage-1)/booksPerPage))
+	}
+	return formattedResult{
+		Text:         message.String(),
+		HasMorePages: endIndex < len(sorted),
+		TotalBooks:   len(sorted),
+		CurrentPage:  page,
+	}
+}
+
+func shortHash(s string) string {
+	sum := md5.Sum([]byte(s))
+	return hex.EncodeToString(sum[:])[:8]
+}
+
+func (f *formatter) createBookButton(book bookInfo, number int) inlineButton {
+	title := book.Title
+	if title == "" {
+		title = book.Name
+	}
+	if title == "" {
+		title = "Без названия"
+	}
+	buttonText := fmt.Sprintf("%d. ⬇️ %s", number, title)
+	if len([]rune(buttonText)) > 64 {
+		runes := []rune(buttonText)
+		buttonText = string(runes[:61]) + "..."
+	}
+	return inlineButton{Text: buttonText, CallbackData: "book_" + book.UID}
+}
+
+func (f *formatter) createInlineKeyboard(results []searchResultItem, page int, query string) [][]inlineButton {
+	var keyboard [][]inlineButton
+	grouped := f.groupResultsByType(results)
+	allBooks := f.allBooks(grouped)
+	booksPerPage := f.booksPerPage
+	startIndex := page * booksPerPage
+	endIndex := startIndex + booksPerPage
+	if endIndex > len(allBooks) {
+		endIndex = len(allBooks)
+	}
+	booksToShow := allBooks[startIndex:endIndex]
+	for i := range booksToShow {
+		keyboard = append(keyboard, []inlineButton{f.createBookButton(booksToShow[i], startIndex+i+1)})
+	}
+	if len(allBooks) > booksPerPage {
+		var row []inlineButton
+		hash := shortHash(query)
+		f.queryHashCache[hash] = query
+		if page > 0 {
+			row = append(row, inlineButton{Text: "⬅️ Назад", CallbackData: fmt.Sprintf("search_page_%d_%s", page-1, hash)})
+		}
+		if endIndex < len(allBooks) {
+			row = append(row, inlineButton{Text: "Вперед ➡️", CallbackData: fmt.Sprintf("search_page_%d_%s", page+1, hash)})
+		}
+		if len(row) > 0 {
+			keyboard = append(keyboard, row)
+		}
+	}
+	return keyboard
+}
+
+func (f *formatter) createSeriesBooksKeyboard(seriesBooks []bookInfo, seriesName string, page int) [][]inlineButton {
+	sorted := append([]bookInfo{}, seriesBooks...)
+	sortSeriesBooks(sorted)
+
+	var keyboard [][]inlineButton
+	booksPerPage := f.booksPerPage
+	startIndex := page * booksPerPage
+	endIndex := startIndex + booksPerPage
+	if endIndex > len(sorted) {
+		endIndex = len(sorted)
+	}
+	booksToShow := sorted[startIndex:endIndex]
+	for i := range booksToShow {
+		keyboard = append(keyboard, []inlineButton{f.createBookButton(booksToShow[i], startIndex+i+1)})
+	}
+	if len(sorted) > booksPerPage {
+		var row []inlineButton
+		hash := shortHash(seriesName)
+		f.seriesHashCache[hash] = seriesName
+		if page > 0 {
+			row = append(row, inlineButton{Text: "⬅️ Назад", CallbackData: fmt.Sprintf("series_page_%d_%s", page-1, hash)})
+		}
+		if endIndex < len(sorted) {
+			row = append(row, inlineButton{Text: "Вперед ➡️", CallbackData: fmt.Sprintf("series_page_%d_%s", page+1, hash)})
+		}
+		if len(row) > 0 {
+			keyboard = append(keyboard, row)
+		}
+	}
+	return keyboard
+}
+
+func (f *formatter) formatBookDetails(book bookInfo) string {
+	var details strings.Builder
+	if lang := strings.TrimSpace(book.Language); lang != "" {
+		details.WriteString(fmt.Sprintf("🌐 <b>Язык:</b> %s\n", escapeHTML(book.Language)))
+	}
+	if year := strings.TrimSpace(book.Year); year != "" {
+		details.WriteString(fmt.Sprintf("📅 <b>Год:</b> %s\n", escapeHTML(book.Year)))
+	}
+	if ann := strings.TrimSpace(book.Annotation); ann != "" {
+		if text := f.formatAnnotation(ann, f.maxAnnotation); text != "" {
+			details.WriteString(fmt.Sprintf("📝 <b>Описание:</b> <i>%s</i>\n", escapeHTML(text)))
+		}
+	}
+	return details.String()
+}
+
+func generateSearchVariants(query string) []string {
+	seen := map[string]bool{}
+	add := func(v string) {
+		if v == "" || seen[v] {
+			return
+		}
+		seen[v] = true
+	}
+	trimmed := strings.TrimSpace(query)
+	add(trimmed)
+	words := strings.Fields(trimmed)
+	if len(words) > 1 {
+		add(strings.Join(reverseWords(words), " "))
+	}
+	if len(words) > 2 {
+		for i := 0; i < len(words); i++ {
+			for j := i + 1; j < len(words); j++ {
+				add(words[i] + " " + words[j])
+				add(words[j] + " " + words[i])
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for v := range seen {
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if len(out[i]) != len(out[j]) {
+			return len(out[i]) > len(out[j])
+		}
+		return out[i] < out[j]
+	})
+	return out
+}
+
+func reverseWords(words []string) []string {
+	out := make([]string, 0, len(words))
+	for i := len(words) - 1; i >= 0; i-- {
+		out = append(out, words[i])
+	}
+	return out
+}

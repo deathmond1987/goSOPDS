@@ -1,0 +1,316 @@
+package auth
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+
+	"gosopds/internal/store"
+)
+
+func basicHeader(pair string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(pair))
+}
+
+func testStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "auth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+func setTestSetting(t *testing.T, st *store.Store, key, value string) {
+	t.Helper()
+	err := st.Update(func(tx *bolt.Tx) error {
+		raw, _ := json.Marshal(store.Setting{Value: value, UpdateTime: store.NowRFC3339()})
+		return tx.Bucket([]byte("settings")).Put([]byte(key), raw)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPasswordHashVerify(t *testing.T) {
+	h, err := HashPassword("secret1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !VerifyPassword(h, "secret1") {
+		t.Fatal("correct password rejected")
+	}
+	if VerifyPassword(h, "secret2") {
+		t.Fatal("wrong password accepted")
+	}
+	if VerifyPassword("garbage", "secret1") {
+		t.Fatal("garbage hash accepted")
+	}
+	h2, err := HashPassword("secret1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h == h2 {
+		t.Fatal("salt reused across hashes")
+	}
+	if !VerifyPassword(h2, "secret1") {
+		t.Fatal("second hash verify failed")
+	}
+}
+
+func TestEnsureUserAuthenticate(t *testing.T) {
+	st := testStore(t)
+	created, err := EnsureUser(st, "reader", "secret1", false)
+	if err != nil || !created {
+		t.Fatalf("ensure = %v, %v", created, err)
+	}
+	created, err = EnsureUser(st, "reader", "other", false)
+	if err != nil || created {
+		t.Fatalf("re-ensure = %v, %v", created, err)
+	}
+	if _, err := EnsureUser(st, "bad name", "secret1", false); err == nil {
+		t.Fatal("invalid username accepted")
+	}
+	if _, err := EnsureUser(st, "ok", "123", false); err == nil {
+		t.Fatal("short password accepted")
+	}
+	u, ok := Authenticate(st, "reader", "secret1")
+	if !ok || u.Username != "reader" || u.IsAdmin || !u.IsActive {
+		t.Fatalf("authenticate = %+v, %v", u, ok)
+	}
+	if _, ok := Authenticate(st, "reader", "wrong"); ok {
+		t.Fatal("wrong password authenticated")
+	}
+	if _, ok := Authenticate(st, "nobody", "secret1"); ok {
+		t.Fatal("unknown user authenticated")
+	}
+	err = st.Update(func(tx *bolt.Tx) error {
+		u, _ := GetStoredUser(tx, "reader")
+		u.IsActive = false
+		return PutStoredUser(tx, u)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Authenticate(st, "reader", "secret1"); ok {
+		t.Fatal("inactive user authenticated")
+	}
+}
+
+func TestSessions(t *testing.T) {
+	st := testStore(t)
+	if _, err := EnsureUser(st, "reader", "secret1", false); err != nil {
+		t.Fatal(err)
+	}
+	token, err := CreateSession(st, "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, ok := SessionUser(st, token)
+	if !ok || name != "reader" {
+		t.Fatalf("session lookup = %q, %v", name, ok)
+	}
+	if _, ok := SessionUser(st, "bogus"); ok {
+		t.Fatal("bogus token accepted")
+	}
+	DeleteSession(st, token)
+	if _, ok := SessionUser(st, token); ok {
+		t.Fatal("deleted session accepted")
+	}
+
+	expired := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	err = st.Update(func(tx *bolt.Tx) error {
+		raw, _ := json.Marshal(sessionRec{Username: "reader", Created: expired, Expires: expired})
+		if err := tx.Bucket([]byte("sessions")).Put([]byte("tok-expired"), raw); err != nil {
+			return err
+		}
+		raw, _ = json.Marshal(sessionRec{Username: "reader", Created: future, Expires: future})
+		return tx.Bucket([]byte("sessions")).Put([]byte("tok-fresh"), raw)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := SessionUser(st, "tok-expired"); ok {
+		t.Fatal("expired session accepted")
+	}
+	var gone bool
+	_ = st.View(func(tx *bolt.Tx) error {
+		gone = tx.Bucket([]byte("sessions")).Get([]byte("tok-expired")) == nil
+		return nil
+	})
+	if !gone {
+		t.Fatal("expired session not deleted lazily")
+	}
+	if _, ok := SessionUser(st, "tok-fresh"); !ok {
+		t.Fatal("fresh session rejected")
+	}
+}
+
+func TestSessionInactiveUser(t *testing.T) {
+	st := testStore(t)
+	if _, err := EnsureUser(st, "reader", "secret1", false); err != nil {
+		t.Fatal(err)
+	}
+	token, err := CreateSession(st, "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = st.Update(func(tx *bolt.Tx) error {
+		u, _ := GetStoredUser(tx, "reader")
+		u.IsActive = false
+		return PutStoredUser(tx, u)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := SessionUser(st, token); ok {
+		t.Fatal("session of inactive user accepted")
+	}
+}
+
+func TestAuthEnabled(t *testing.T) {
+	st := testStore(t)
+	if !AuthEnabled(st) {
+		t.Fatal("auth should default to enabled")
+	}
+	for _, v := range []string{"0", "false", "no", "off", "OFF", "False"} {
+		setTestSetting(t, st, "GOSOPDS_AUTH", v)
+		if AuthEnabled(st) {
+			t.Fatalf("value %q should disable auth", v)
+		}
+	}
+	for _, v := range []string{"1", "true", "yes", "on", ""} {
+		setTestSetting(t, st, "GOSOPDS_AUTH", v)
+		if !AuthEnabled(st) {
+			t.Fatalf("value %q should keep auth enabled", v)
+		}
+	}
+}
+
+func TestBasicAuthAndUserFromRequest(t *testing.T) {
+	st := testStore(t)
+	if _, err := EnsureUser(st, "reader", "secret1", false); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/opds/v2/", nil)
+	if _, ok := BasicAuthUser(st, req); ok {
+		t.Fatal("empty auth header accepted")
+	}
+	req.Header.Set("Authorization", "Basic dXNlcjpzZWNyZXQx")
+	if _, ok := BasicAuthUser(st, req); ok {
+		t.Fatal("unknown user accepted")
+	}
+	req.Header.Set("Authorization", "Basic YWJjZGVm")
+	if _, ok := BasicAuthUser(st, req); ok {
+		t.Fatal("no colon accepted")
+	}
+	req.Header.Set("Authorization", "Bearer token")
+	if _, ok := BasicAuthUser(st, req); ok {
+		t.Fatal("bearer accepted")
+	}
+	req.Header.Set("Authorization", basicHeader("reader:secret1"))
+	if name, ok := BasicAuthUser(st, req); !ok || name != "reader" {
+		t.Fatalf("basic auth = %q, %v", name, ok)
+	}
+
+	token, err := CreateSession(st, "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req2 := httptest.NewRequest("GET", "/opds/v2/", nil)
+	req2.AddCookie(&http.Cookie{Name: CookieName, Value: token})
+	if name, ok := UserFromRequest(st, req2); !ok || name != "reader" {
+		t.Fatalf("cookie user = %q, %v", name, ok)
+	}
+	req3 := httptest.NewRequest("GET", "/opds/v2/", nil)
+	req3.Header.Set("Authorization", basicHeader("reader:secret1"))
+	req3.AddCookie(&http.Cookie{Name: CookieName, Value: token})
+	if name, ok := UserFromRequest(st, req3); !ok || name != "reader" {
+		t.Fatalf("hybrid user = %q, %v", name, ok)
+	}
+}
+
+func TestShelf(t *testing.T) {
+	st := testStore(t)
+	if err := AddToShelf(st, "reader", 7); err != nil {
+		t.Fatal(err)
+	}
+	e1, ok := ShelfGet(st, "reader", 7)
+	if !ok || e1.Readtime == "" {
+		t.Fatalf("shelf get = %+v, %v", e1, ok)
+	}
+	if err := AddToShelf(st, "reader", 7); err != nil {
+		t.Fatal(err)
+	}
+	e2, _ := ShelfGet(st, "reader", 7)
+	if e2.Readtime != e1.Readtime {
+		t.Fatal("re-add overwrote readtime")
+	}
+	if err := AddToShelf(st, "other", 7); err != nil {
+		t.Fatal(err)
+	}
+	list := ShelfList(st, "reader")
+	if len(list) != 1 || list[0].UID != 7 {
+		t.Fatalf("reader shelf = %+v", list)
+	}
+	list = ShelfList(st, "other")
+	if len(list) != 1 || list[0].UID != 7 {
+		t.Fatalf("other shelf = %+v", list)
+	}
+	for i := uint64(1); i <= 3; i++ {
+		if err := AddToShelf(st, "reader", i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := AddToShelf(st, "reader", 9); err != nil {
+		t.Fatal(err)
+	}
+	list = ShelfList(st, "reader")
+	if len(list) != 5 {
+		t.Fatalf("shelf size = %d", len(list))
+	}
+	if err := st.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("shelves"))
+		entries := map[uint64]string{
+			1: "2026-01-01T00:00:00Z",
+			2: "2026-03-01T00:00:00Z",
+			3: "2026-02-01T00:00:00Z",
+		}
+		for uid, ts := range entries {
+			if err := b.Put(shelfKey("order", uid), []byte(ts)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	list = ShelfList(st, "order")
+	if len(list) != 3 || list[0].UID != 2 || list[1].UID != 3 || list[2].UID != 1 {
+		t.Fatalf("newest first violated: %+v", list)
+	}
+	removed, err := ClearShelf(st, "reader")
+	if err != nil || removed != 5 {
+		t.Fatalf("clear = %d, %v", removed, err)
+	}
+	if n := len(ShelfList(st, "reader")); n != 0 {
+		t.Fatalf("shelf not cleared: %d", n)
+	}
+	if n := len(ShelfList(st, "other")); n != 1 {
+		t.Fatalf("other shelf affected: %d", n)
+	}
+	if err := RemoveFromShelf(st, "other", 7); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ShelfGet(st, "other", 7); ok {
+		t.Fatal("remove failed")
+	}
+}

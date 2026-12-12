@@ -1,0 +1,13 @@
+.git/
+.gitignore
+.upstream/
+bin/
+dist/
+*.md
+*.db
+*.bolt
+web/node_modules/
+web/e2e/node_modules/
+web/e2e/test-results/
+web/e2e/playwright-report/
+internal/web/dist/

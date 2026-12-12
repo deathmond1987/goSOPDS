@@ -1,0 +1,292 @@
+package torrent
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	g "github.com/anacrolix/generics"
+	"github.com/anacrolix/torrent/metainfo"
+	"github.com/anacrolix/torrent/storage"
+)
+
+type libStorage struct {
+	stagingDir string
+	root       string
+	log        *slog.Logger
+
+	mu        sync.Mutex
+	have      []bool
+	layouts   []fileLayout
+	total     int64
+	pieceLen  int64
+	piecesDir string
+	inStore   map[int]bool
+	handles   map[int]*os.File
+}
+
+var _ storage.ClientImpl = (*libStorage)(nil)
+
+func newLibStorage(stagingDir, root string, log *slog.Logger) *libStorage {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &libStorage{
+		stagingDir: stagingDir,
+		root:       root,
+		log:        log,
+		inStore:    map[int]bool{},
+		handles:    map[int]*os.File{},
+	}
+}
+
+func (s *libStorage) SetHave(have []bool) {
+	s.mu.Lock()
+	s.have = have
+	s.mu.Unlock()
+}
+
+func (s *libStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, infoHash metainfo.Hash) (storage.TorrentImpl, error) {
+	if len(info.Pieces) == 0 {
+		return storage.TorrentImpl{}, errors.New("torrent storage: only v1 torrents are supported")
+	}
+	if info.PieceLength <= 0 {
+		return storage.TorrentImpl{}, errors.New("torrent storage: bad piece length")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pieceLen = info.PieceLength
+	s.total = info.TotalLength()
+	s.layouts = layoutsFromInfo(info)
+	s.piecesDir = filepath.Join(s.stagingDir, infoHash.HexString(), "pieces")
+	if err := os.MkdirAll(s.piecesDir, 0o755); err != nil {
+		return storage.TorrentImpl{}, err
+	}
+	s.inStore = map[int]bool{}
+	s.walkStore(s.piecesDir)
+	return storage.TorrentImpl{
+		PieceWithHash: func(p metainfo.Piece, _ g.Option[[]byte]) storage.PieceImpl {
+			return &libPiece{st: s, idx: p.Index()}
+		},
+		Close:        s.closeAll,
+		CloseWriters: s.closeWriters,
+	}, nil
+}
+
+func layoutsFromInfo(info *metainfo.Info) []fileLayout {
+	name := info.BestName()
+	var out []fileLayout
+	if len(info.Files) == 0 {
+		if info.Length > 0 {
+			out = append(out, fileLayout{Rel: name, TPath: name, Off: 0, Length: info.Length})
+		}
+		return out
+	}
+	var off int64
+	for _, fi := range info.Files {
+		rel := strings.Join(fi.BestPath(), "/")
+		if rel == "" {
+			rel = name
+		}
+		out = append(out, fileLayout{
+			Rel:    rel,
+			TPath:  name + "/" + rel,
+			Off:    off,
+			Length: fi.Length,
+		})
+		off += fi.Length
+	}
+	return out
+}
+
+func (s *libStorage) walkStore(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			s.walkStore(filepath.Join(dir, e.Name()))
+			continue
+		}
+		if n, err := strconv.Atoi(e.Name()); err == nil {
+			s.inStore[n] = true
+		}
+	}
+}
+
+func (s *libStorage) closeAll() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for idx, f := range s.handles {
+		f.Close()
+		delete(s.handles, idx)
+	}
+	return nil
+}
+
+func (s *libStorage) closeWriters() error {
+	return s.closeAll()
+}
+
+func (s *libStorage) openStore(idx int) (*os.File, error) {
+	path := storeFilePath(s.piecesDir, idx)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+}
+
+type libPiece struct {
+	st  *libStorage
+	idx int
+}
+
+func (p *libPiece) ReadAt(b []byte, off int64) (int, error) {
+	st := p.st
+	pl := pieceLenFor(st.total, st.pieceLen, p.idx)
+	if off < 0 {
+		return 0, os.ErrInvalid
+	}
+	if off >= pl {
+		return 0, io.EOF
+	}
+	if int64(len(b)) > pl-off {
+		b = b[:pl-off]
+	}
+	st.mu.Lock()
+	f, ok := st.handles[p.idx]
+	if !ok {
+		if of, err := os.Open(storeFilePath(st.piecesDir, p.idx)); err == nil {
+			f = of
+			st.handles[p.idx] = of
+			st.inStore[p.idx] = true
+		}
+	}
+	st.mu.Unlock()
+	if f != nil {
+		n, err := f.ReadAt(b, off)
+		if err == nil || err == io.EOF {
+			return n, err
+		}
+	}
+	return p.readLibrary(b, int64(p.idx)*st.pieceLen+off)
+}
+
+func (p *libPiece) readLibrary(b []byte, gStart int64) (int, error) {
+	st := p.st
+	gEnd := gStart + int64(len(b))
+	if gEnd > st.total {
+		gEnd = st.total
+	}
+	for i := range b {
+		b[i] = 0
+	}
+	for i := range st.layouts {
+		l := &st.layouts[i]
+		if l.Length <= 0 {
+			continue
+		}
+		lo, hi := l.Off, l.Off+l.Length
+		ovS, ovE := max64(gStart, lo), min64(gEnd, hi)
+		if ovS >= ovE {
+			continue
+		}
+		f, err := os.Open(filepath.Join(st.root, l.Rel))
+		if err != nil {
+			return 0, err
+		}
+		n, rerr := f.ReadAt(b[ovS-gStart:ovE-gStart], ovS-l.Off)
+		f.Close()
+		if rerr != nil && rerr != io.EOF {
+			return n, rerr
+		}
+		if int64(n) < ovE-ovS {
+			return n, io.ErrUnexpectedEOF
+		}
+	}
+	return len(b), nil
+}
+
+func (p *libPiece) WriteAt(b []byte, off int64) (int, error) {
+	st := p.st
+	if off < 0 {
+		return 0, os.ErrInvalid
+	}
+	st.mu.Lock()
+	f, ok := st.handles[p.idx]
+	if !ok {
+		of, err := st.openStore(p.idx)
+		if err != nil {
+			st.mu.Unlock()
+			return 0, err
+		}
+		f = of
+		st.handles[p.idx] = of
+	}
+	st.inStore[p.idx] = true
+	st.mu.Unlock()
+	n, err := f.WriteAt(b, off)
+	if err != nil {
+		st.log.Warn("torrent: piece write failed", "piece", p.idx, "error", err)
+	}
+	return n, err
+}
+
+func (p *libPiece) MarkComplete() error { return nil }
+
+func (p *libPiece) MarkNotComplete() error { return nil }
+
+func (p *libPiece) Completion() storage.Completion {
+	st := p.st
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.inStore[p.idx] {
+		return storage.Completion{Ok: true, Complete: true}
+	}
+	if p.idx >= 0 && p.idx < len(st.have) && st.have[p.idx] {
+		return storage.Completion{Ok: true, Complete: true}
+	}
+	return storage.Completion{Ok: true, Complete: false}
+}
+
+func (p *libPiece) NewReader() (storage.PieceReader, error) {
+	return &libPieceReader{p: p}, nil
+}
+
+type libPieceReader struct {
+	p  *libPiece
+	at int64
+}
+
+func (r *libPieceReader) Read(b []byte) (int, error) {
+	n, err := r.p.ReadAt(b, r.at)
+	r.at += int64(n)
+	return n, err
+}
+
+func (r *libPieceReader) ReadAt(b []byte, off int64) (int, error) {
+	return r.p.ReadAt(b, off)
+}
+
+func (r *libPieceReader) Close() error { return nil }
+
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func min64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
+}

@@ -1,0 +1,28 @@
+FROM node:26-alpine AS spa
+WORKDIR /src
+COPY web/package.json web/package-lock.json ./web/
+RUN npm ci --prefix web
+COPY web/ ./web/
+RUN npm run build --prefix web
+
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+COPY --from=spa /src/internal/web/dist ./internal/web/dist
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/gosopds ./cmd/gosopds && \
+	CGO_ENABLED=0 go build -trimpath -o /out/gencorpus ./tools/gencorpus && \
+	CGO_ENABLED=0 go build -trimpath -o /out/stubconvert ./tools/stubconvert
+
+FROM mcr.microsoft.com/playwright:v1.64.1-noble
+WORKDIR /app
+COPY --from=spa /src/internal/web/dist /app/internal/web/dist
+COPY --from=build /out/gosopds /out/gencorpus /out/stubconvert /usr/local/bin/
+COPY tools/stubconvert/fb2toepub.sh tools/stubconvert/fb2tomobi.sh /usr/local/bin/
+COPY web/e2e/package.json web/e2e/package-lock.json web/e2e/playwright.config.js /app/web/e2e/
+RUN PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --prefix /app/web/e2e --no-audit --no-fund
+COPY web/e2e/specs /app/web/e2e/specs
+COPY scripts/e2e-ui.sh /usr/local/bin/e2e-ui.sh
+RUN chmod +x /usr/local/bin/fb2toepub.sh /usr/local/bin/fb2tomobi.sh /usr/local/bin/e2e-ui.sh
+ENTRYPOINT ["/usr/local/bin/e2e-ui.sh"]

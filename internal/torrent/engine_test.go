@@ -1,0 +1,380 @@
+package torrent
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	bolt "go.etcd.io/bbolt"
+
+	"gosopds/internal/config"
+	"gosopds/internal/store"
+)
+
+type stubFetcher struct {
+	calls  int
+	err    error
+	metas  map[string]*TorrentInfo
+	pieces map[string]map[int][]byte
+}
+
+func (f *stubFetcher) Fetch(ctx context.Context, req FetchRequest) (*TorrentInfo, error) {
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	m, err := ParseMagnet(req.Magnet)
+	if err != nil {
+		return nil, err
+	}
+	meta, ok := f.metas[m.InfoHash]
+	if !ok {
+		return nil, context.DeadlineExceeded
+	}
+	for idx, data := range f.pieces[m.InfoHash] {
+		dst := storeFilePath(filepath.Join(req.StagingDir, meta.InfoHash, "pieces"), idx)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			return nil, err
+		}
+	}
+	return meta, nil
+}
+
+func setSetting(t *testing.T, st *store.Store, key, value string) {
+	t.Helper()
+	raw, _ := json.Marshal(store.Setting{Value: value, UpdateTime: store.NowRFC3339()})
+	err := st.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte("settings")).Put([]byte(key), raw)
+	})
+	if err != nil {
+		t.Fatalf("set setting %s: %v", key, err)
+	}
+}
+
+func newTestEngine(t *testing.T) (*Engine, *store.Store, string, string, *stubFetcher) {
+	t.Helper()
+	tmp := t.TempDir()
+	rootLib := filepath.Join(tmp, "lib")
+	dataDir := filepath.Join(tmp, "data")
+	if err := os.MkdirAll(rootLib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(tmp, "test.bolt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	cfg := config.Config{RootLib: rootLib, DataDir: dataDir}
+	eng := NewEngine(st, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	stub := &stubFetcher{metas: map[string]*TorrentInfo{}, pieces: map[string]map[int][]byte{}}
+	eng.SetFetcher(stub)
+	return eng, st, rootLib, dataDir, stub
+}
+
+func magnetFor(hash string) string {
+	return "magnet:?xt=urn:btih:" + hash + "&dn=Pack"
+}
+
+func TestEngineSyncPlacesAndTracks(t *testing.T) {
+	eng, st, rootLib, _, stub := newTestEngine(t)
+	hash := strings.Repeat("a", 40)
+	stub.metas[hash] = &TorrentInfo{
+		InfoHash: hash, Name: "Pack", PieceLength: 8,
+		Files:     []TorrentFile{{Path: "sub/book.fb2", Size: 5}},
+		TotalSize: 5,
+		Changed:   []string{"book.fb2"},
+	}
+	stub.pieces[hash] = map[int][]byte{0: []byte("hello")}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	var scans []string
+	eng.SetScanCallback(func(source string) { scans = append(scans, source) })
+
+	if err := eng.SyncNow(context.Background()); err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(rootLib, "book.fb2"))
+	if err != nil || string(data) != "hello" {
+		t.Fatalf("placed file: %q err=%v", data, err)
+	}
+	state := eng.loadState()
+	if state.Status != StatusDone || state.InfoHash != hash {
+		t.Fatalf("state = %+v", state)
+	}
+	tracked := eng.loadTracked()
+	if len(tracked) != 1 || tracked[0] != "book.fb2" {
+		t.Fatalf("tracked = %v", tracked)
+	}
+	if len(scans) != 1 || scans[0] != "torrent_sync" {
+		t.Fatalf("scan callbacks = %v", scans)
+	}
+	piecesDir := filepath.Join(eng.StagingDir(loadTorrentSettings(st)), hash, "pieces")
+	if _, err := os.Stat(piecesDir); !os.IsNotExist(err) {
+		t.Fatalf("pieces dir should be cleaned up, err = %v", err)
+	}
+}
+
+func TestEngineStripsTopDir(t *testing.T) {
+	eng, st, rootLib, _, stub := newTestEngine(t)
+	hash := strings.Repeat("7", 40)
+	stub.metas[hash] = &TorrentInfo{InfoHash: hash, Name: "Lib", PieceLength: 1,
+		Files:     []TorrentFile{{Path: "Lib/a.fb2", Size: 1}, {Path: "Lib/sub/b.fb2", Size: 1}},
+		TotalSize: 2,
+		Changed:   []string{"a.fb2", "sub/b.fb2"}}
+	stub.pieces[hash] = map[int][]byte{0: []byte("a"), 1: []byte("b")}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	if err := eng.SyncNow(context.Background()); err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rootLib, "a.fb2")); err != nil {
+		t.Fatalf("a.fb2 missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rootLib, "sub", "b.fb2")); err != nil {
+		t.Fatalf("sub/b.fb2 missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rootLib, "Lib")); !os.IsNotExist(err) {
+		t.Fatalf("top dir should not be created, err = %v", err)
+	}
+	tracked := eng.loadTracked()
+	seen := map[string]bool{}
+	for _, p := range tracked {
+		seen[p] = true
+	}
+	if len(tracked) != 2 || !seen["a.fb2"] || !seen["sub/b.fb2"] {
+		t.Fatalf("tracked = %v", tracked)
+	}
+}
+
+func TestEngineNoStripWhenMixed(t *testing.T) {
+	eng, st, rootLib, _, stub := newTestEngine(t)
+	hash := strings.Repeat("8", 40)
+	stub.metas[hash] = &TorrentInfo{InfoHash: hash, Name: "Mix", PieceLength: 1,
+		Files:     []TorrentFile{{Path: "a.fb2", Size: 1}, {Path: "Lib/b.fb2", Size: 1}},
+		TotalSize: 2,
+		Changed:   []string{"a.fb2", "Lib/b.fb2"}}
+	stub.pieces[hash] = map[int][]byte{0: []byte("a"), 1: []byte("b")}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	if err := eng.SyncNow(context.Background()); err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rootLib, "a.fb2")); err != nil {
+		t.Fatalf("a.fb2 missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rootLib, "Lib", "b.fb2")); err != nil {
+		t.Fatalf("Lib/b.fb2 missing: %v", err)
+	}
+}
+
+func TestEngineTickSkipsUnchangedHash(t *testing.T) {
+	eng, st, _, _, stub := newTestEngine(t)
+	hash := strings.Repeat("b", 40)
+	stub.metas[hash] = &TorrentInfo{InfoHash: hash, Name: "Pack", PieceLength: 1,
+		Files: []TorrentFile{{Path: "book.fb2", Size: 1}}, TotalSize: 1, Changed: []string{"book.fb2"}}
+	stub.pieces[hash] = map[int][]byte{0: []byte("x")}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	ctx := context.Background()
+	if err := eng.SyncNow(ctx); err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	eng.tick(ctx)
+	eng.tick(ctx)
+	if stub.calls != 1 {
+		t.Fatalf("fetch calls = %d, want 1", stub.calls)
+	}
+}
+
+func TestEngineTickResumesAfterStopped(t *testing.T) {
+	eng, st, _, _, stub := newTestEngine(t)
+	hash := strings.Repeat("9", 40)
+	stub.metas[hash] = &TorrentInfo{InfoHash: hash, Name: "Pack", PieceLength: 1,
+		Files: []TorrentFile{{Path: "book.fb2", Size: 1}}, TotalSize: 1, Changed: []string{"book.fb2"}}
+	stub.pieces[hash] = map[int][]byte{0: []byte("x")}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	ctx := context.Background()
+	if err := eng.SyncNow(ctx); err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	eng.saveState(stateDoc{Status: StatusStopped, InfoHash: hash, Name: "Pack"})
+	eng.tick(ctx)
+	if stub.calls != 1 {
+		t.Fatalf("tick must not resume stopped sync, calls = %d", stub.calls)
+	}
+}
+
+func TestEnginePruneRemovesMissingFiles(t *testing.T) {
+	eng, st, rootLib, _, stub := newTestEngine(t)
+	h1 := strings.Repeat("c", 40)
+	h2 := strings.Repeat("d", 40)
+	stub.metas[h1] = &TorrentInfo{InfoHash: h1, Name: "Pack", PieceLength: 1,
+		Files: []TorrentFile{{Path: "a.fb2", Size: 1}, {Path: "b.fb2", Size: 1}}, TotalSize: 2,
+		Changed: []string{"a.fb2", "b.fb2"}}
+	stub.pieces[h1] = map[int][]byte{0: []byte("a"), 1: []byte("b")}
+	stub.metas[h2] = &TorrentInfo{InfoHash: h2, Name: "Pack", PieceLength: 1,
+		Files: []TorrentFile{{Path: "a.fb2", Size: 1}}, TotalSize: 1, Changed: []string{"a.fb2"}}
+	stub.pieces[h2] = map[int][]byte{0: []byte("a")}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(h1))
+	if err := eng.SyncNow(context.Background()); err != nil {
+		t.Fatalf("first sync: %v", err)
+	}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(h2))
+	eng.tick(context.Background())
+	if _, err := os.Stat(filepath.Join(rootLib, "a.fb2")); err != nil {
+		t.Fatalf("a.fb2 missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(rootLib, "b.fb2")); !os.IsNotExist(err) {
+		t.Fatalf("b.fb2 should be pruned, stat err = %v", err)
+	}
+	tracked := eng.loadTracked()
+	if len(tracked) != 1 || tracked[0] != "a.fb2" {
+		t.Fatalf("tracked = %v", tracked)
+	}
+}
+
+func TestEnginePruneDisabledKeepsFiles(t *testing.T) {
+	eng, st, rootLib, _, stub := newTestEngine(t)
+	h1 := strings.Repeat("e", 40)
+	h2 := strings.Repeat("f", 40)
+	stub.metas[h1] = &TorrentInfo{InfoHash: h1, Name: "Pack", PieceLength: 1,
+		Files: []TorrentFile{{Path: "a.fb2", Size: 1}, {Path: "b.fb2", Size: 1}}, TotalSize: 2,
+		Changed: []string{"a.fb2", "b.fb2"}}
+	stub.pieces[h1] = map[int][]byte{0: []byte("a"), 1: []byte("b")}
+	stub.metas[h2] = &TorrentInfo{InfoHash: h2, Name: "Pack", PieceLength: 1,
+		Files: []TorrentFile{{Path: "a.fb2", Size: 1}}, TotalSize: 1, Changed: []string{"a.fb2"}}
+	stub.pieces[h2] = map[int][]byte{0: []byte("a")}
+	setSetting(t, st, "GOSOPDS_TORRENT_PRUNE", "false")
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(h1))
+	if err := eng.SyncNow(context.Background()); err != nil {
+		t.Fatalf("first sync: %v", err)
+	}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(h2))
+	eng.tick(context.Background())
+	if _, err := os.Stat(filepath.Join(rootLib, "b.fb2")); err != nil {
+		t.Fatalf("b.fb2 should remain with prune=false: %v", err)
+	}
+}
+
+func TestEngineFetchErrorSetsStatusError(t *testing.T) {
+	eng, st, _, _, stub := newTestEngine(t)
+	hash := strings.Repeat("0", 40)
+	stub.err = context.DeadlineExceeded
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	err := eng.SyncNow(context.Background())
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	state := eng.loadState()
+	if state.Status != StatusError || state.Error == "" {
+		t.Fatalf("state = %+v", state)
+	}
+}
+
+func TestEngineFetchCanceledSetsStopped(t *testing.T) {
+	eng, st, _, _, stub := newTestEngine(t)
+	hash := strings.Repeat("5", 40)
+	stub.err = context.Canceled
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	err := eng.SyncNow(context.Background())
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	state := eng.loadState()
+	if state.Status != StatusStopped {
+		t.Fatalf("state = %+v", state)
+	}
+}
+
+func TestEngineSyncNowNoMagnet(t *testing.T) {
+	eng, _, _, _, _ := newTestEngine(t)
+	if err := eng.SyncNow(context.Background()); err == nil {
+		t.Fatal("expected error without magnet")
+	}
+}
+
+func TestPlaceChangedMixedSources(t *testing.T) {
+	tmp := t.TempDir()
+	staging := filepath.Join(tmp, "staging")
+	root := filepath.Join(tmp, "lib")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "b.fb2"), []byte("789012"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ih := strings.Repeat("3", 40)
+	piecesDir := filepath.Join(staging, ih, "pieces")
+	if err := os.MkdirAll(filepath.Dir(storeFilePath(piecesDir, 0)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storeFilePath(piecesDir, 0), []byte("12345678"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	meta := &TorrentInfo{
+		InfoHash: ih, Name: "Pack", PieceLength: 8,
+		Files: []TorrentFile{
+			{Path: "Pack/a.fb2", Size: 6},
+			{Path: "Pack/b.fb2", Size: 6},
+		},
+		TotalSize: 12,
+		Changed:   []string{"a.fb2", "b.fb2"},
+	}
+	if err := placeChanged(staging, meta, root); err != nil {
+		t.Fatalf("placeChanged: %v", err)
+	}
+	a, err := os.ReadFile(filepath.Join(root, "a.fb2"))
+	if err != nil || string(a) != "123456" {
+		t.Fatalf("a.fb2 = %q err=%v", a, err)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "b.fb2"))
+	if err != nil || string(b) != "789012" {
+		t.Fatalf("b.fb2 = %q err=%v", b, err)
+	}
+	entries, _ := os.ReadDir(root)
+	for _, en := range entries {
+		if strings.HasSuffix(en.Name(), ".torrent-tmp") {
+			t.Fatalf("temp file left behind: %s", en.Name())
+		}
+	}
+}
+
+func TestCleanupStaging(t *testing.T) {
+	tmp := t.TempDir()
+	staging := filepath.Join(tmp, "staging")
+	cur := strings.Repeat("a", 40)
+	old := strings.Repeat("b", 40)
+	for _, d := range []string{
+		filepath.Join(staging, cur, "pieces", "000"),
+		filepath.Join(staging, old),
+		filepath.Join(staging, "keepme"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(staging, cur, "pieces", "000", "5"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staging, "notes.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eng, _, _, _, _ := newTestEngine(t)
+	eng.cleanupStaging(staging, cur)
+	if _, err := os.Stat(filepath.Join(staging, cur, "pieces")); !os.IsNotExist(err) {
+		t.Fatalf("current pieces dir should be removed, err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(staging, old)); !os.IsNotExist(err) {
+		t.Fatalf("old hash dir should be removed, err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(staging, "keepme")); err != nil {
+		t.Fatalf("non-hash dir must remain: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(staging, "notes.txt")); err != nil {
+		t.Fatalf("files must remain: %v", err)
+	}
+}

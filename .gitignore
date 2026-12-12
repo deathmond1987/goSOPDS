@@ -1,0 +1,14 @@
+bin/
+dist/
+*.test
+*.db
+*.bolt
+.upstream/
+web/node_modules/
+web/e2e/node_modules/
+web/e2e/test-results/
+web/e2e/playwright-report/
+internal/web/dist/
+APP.md
+bot.md
+torrent.md

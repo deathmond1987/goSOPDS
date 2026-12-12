@@ -1,0 +1,86 @@
+<script>
+  import { api } from '../../api.js'
+
+  let { items, onChanged } = $props()
+
+  let busy = $state(false)
+  let msg = $state('')
+
+  async function save(it) {
+    busy = true
+    msg = ''
+    try {
+      await api.adminSaveSetting(it.key, it.value)
+      msg = `Сохранено: ${it.key}`
+      if (onChanged) await onChanged()
+    } catch (e) {
+      msg = `Ошибка: ${e.message}`
+    } finally {
+      busy = false
+    }
+  }
+
+  async function reset(it) {
+    busy = true
+    msg = ''
+    try {
+      await api.adminResetSetting(it.key)
+      msg = `Сброшен default: ${it.key}`
+      if (onChanged) await onChanged()
+    } catch (e) {
+      msg = `Ошибка: ${e.message}`
+    } finally {
+      busy = false
+    }
+  }
+</script>
+
+{#if msg}
+  <p class="muted">{msg}</p>
+{/if}
+<table class="grid">
+  <thead>
+    <tr>
+      <th>Ключ</th>
+      <th>Значение</th>
+      <th>По умолчанию</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {#each items as it (it.key)}
+      <tr>
+        <td>
+          {it.key}
+          {#if it.restart}
+            <span class="badge" title="Применяется после перезапуска">restart</span>
+          {/if}
+          <div class="muted small">{it.desc}</div>
+        </td>
+        <td>
+          {#if it.type === 'bool'}
+            <select bind:value={it.value} disabled={busy}>
+              <option value="true">true</option>
+              <option value="false">false</option>
+            </select>
+          {:else if it.type === 'int'}
+            <input type="number" bind:value={it.value} disabled={busy} />
+          {:else}
+            <input type="text" size="40" bind:value={it.value} disabled={busy} />
+          {/if}
+        </td>
+        <td class="muted">{it.default || '—'}{#if it.modified} <span class="badge">изменено</span>{/if}</td>
+        <td>
+          <button onclick={() => save(it)} disabled={busy}>Сохранить</button>
+          <button onclick={() => reset(it)} disabled={busy} class="ghost">Сброс</button>
+        </td>
+      </tr>
+    {/each}
+  </tbody>
+</table>
+
+<style>
+  input[type='number'] { width: 6rem; }
+  .small { font-size: 0.8rem; }
+  button.ghost { background: transparent; color: inherit; }
+</style>

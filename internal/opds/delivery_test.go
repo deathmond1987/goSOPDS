@@ -1,0 +1,408 @@
+package opds
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	bolt "go.etcd.io/bbolt"
+
+	"gosopds/internal/config"
+	"gosopds/internal/covers"
+	"gosopds/internal/store"
+)
+
+const (
+	plainContent   = "PLAIN-FB2-CONTENT-0123456789"
+	zipFb2Content  = "ZIP-FB2-CONTENT-ABCDEFGHIJ"
+	zipEpubContent = "ZIP-EPUB-CONTENT"
+)
+
+func seedDelivery(t *testing.T) (*store.Store, *Server) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "delivery.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	root := t.TempDir()
+	tempDir := t.TempDir()
+
+	if err := os.MkdirAll(filepath.Join(root, "Lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "Lib", "plain.fb2"), []byte(plainContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "Books"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	zf, err := os.Create(filepath.Join(root, "Books", "list.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	w1, err := zw.Create("book2.fb2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w1.Write([]byte(zipFb2Content)); err != nil {
+		t.Fatal(err)
+	}
+	w2, err := zw.Create("book3.epub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w2.Write([]byte(zipEpubContent)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zf.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	err = st.Update(func(tx *bolt.Tx) error {
+		books := []store.Book{
+			{UID: 1, Filename: "plain.fb2", Path: "Lib", Catalog: "Lib", Ext: "fb2", Title: "Простая книга", Docdate: "2020-01-01", LangCode: 1, Filesize: int64(len(plainContent)), CatType: store.CatNormal, Avail: 2, Registerdate: "2026-01-01T00:00:00Z"},
+			{UID: 2, Filename: "book2.fb2", Path: "Books/list.zip", Catalog: "Books/list.zip", Ext: "fb2", Title: "Зип книга", Docdate: "2020-01-01", LangCode: 1, Filesize: int64(len(zipFb2Content)), CatType: store.CatZip, Avail: 2, Registerdate: "2026-01-01T00:00:00Z"},
+			{UID: 3, Filename: "book2.fb2", Path: "Books/lib.inpx/list.inp/list.zip", Catalog: "Books/lib.inpx/list.inp", Ext: "fb2", Title: "Инпкс книга", Docdate: "2020-01-01", LangCode: 1, Filesize: int64(len(zipFb2Content)), CatType: store.CatInp, Avail: 2, Registerdate: "2026-01-01T00:00:00Z"},
+			{UID: 4, Filename: "book3.epub", Path: "Books/list.zip", Catalog: "Books/list.zip", Ext: "epub", Title: "Зип епуб", Docdate: "2020-01-01", LangCode: 1, Filesize: int64(len(zipEpubContent)), CatType: store.CatZip, Avail: 2, Registerdate: "2026-01-01T00:00:00Z"},
+		}
+		for _, b := range books {
+			if err := store.PutBook(tx, b); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setSetting(t, st, "GOSOPDS_AUTH", "false")
+	cfg := config.Config{DataDir: t.TempDir(), RootLib: root, TempDir: tempDir}
+	cv := covers.NewCache(st, cfg)
+	return st, NewServer(st, cv, cfg)
+}
+
+func setSetting(t *testing.T, st *store.Store, key, value string) {
+	t.Helper()
+	err := st.Update(func(tx *bolt.Tx) error {
+		raw, _ := json.Marshal(store.Setting{Value: value, UpdateTime: "2026-01-01T00:00:00Z"})
+		return tx.Bucket([]byte("settings")).Put([]byte(key), raw)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeScript(t *testing.T, dir, body string) string {
+	t.Helper()
+	p := filepath.Join(dir, "fakeconv")
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestTranslitAndToASCII(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"Мастер и Маргарита", "Master_i_Margarita"},
+		{"объявление", "objavlenie"},
+		{"журнал", "zhurnal"},
+		{"Щелкунчик", "Schelkunchik"},
+		{"a b: c", "a_b__c"},
+		{"№5", "N5"},
+		{"plain.fb2", "plain.fb2"},
+	}
+	for _, c := range cases {
+		if got := translit(c.in); got != c.want {
+			t.Errorf("translit(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	if got := toASCII("café"); got != "caf?" {
+		t.Errorf("toASCII = %q", got)
+	}
+}
+
+func TestMimeFor(t *testing.T) {
+	cases := map[string]string{
+		"fb2":  "application/fb2+xml",
+		"epub": "application/epub+zip",
+		"mobi": "application/x-mobipocket-ebook",
+		"pdf":  "application/pdf",
+		"doc":  "application/msword",
+		"txt":  "text/plain",
+		"xyz":  "application/octet-stream",
+	}
+	for ext, want := range cases {
+		if got := mimeFor(ext); got != want {
+			t.Errorf("mimeFor(%q) = %q, want %q", ext, got, want)
+		}
+	}
+	if got := zipMimeFor(mimeFB2); got != mimeFB2Zip {
+		t.Errorf("zipMimeFor(fb2) = %q", got)
+	}
+	if got := zipMimeFor("application/pdf"); got != "application/pdf+zip" {
+		t.Errorf("zipMimeFor(pdf) = %q", got)
+	}
+}
+
+func TestDownloadPlain(t *testing.T) {
+	_, srv := seedDelivery(t)
+	w := doGet(t, srv, "/opds/v2/download/1/0/")
+	if w.Code != http.StatusOK {
+		t.Fatalf("code = %d", w.Code)
+	}
+	if w.Body.String() != plainContent {
+		t.Fatalf("body = %q", w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, mimeFB2) {
+		t.Fatalf("content-type = %q", ct)
+	}
+	if cd := w.Header().Get("Content-Disposition"); cd != `attachment; filename="Prostaja_kniga.fb2"` {
+		t.Fatalf("content-disposition = %q", cd)
+	}
+}
+
+func TestDownloadRange(t *testing.T) {
+	_, srv := seedDelivery(t)
+	req := httptest.NewRequest("GET", "/opds/v2/download/1/0/", nil)
+	req.Header.Set("Range", "bytes=6-9")
+	w := httptest.NewRecorder()
+	newMux(srv).ServeHTTP(w, req)
+	if w.Code != http.StatusPartialContent {
+		t.Fatalf("code = %d", w.Code)
+	}
+	if w.Body.String() != "FB2-" {
+		t.Fatalf("body = %q", w.Body.String())
+	}
+	if cr := w.Header().Get("Content-Range"); cr != "bytes 6-9/28" {
+		t.Fatalf("content-range = %q", cr)
+	}
+}
+
+func TestDownloadRangeFromArchive(t *testing.T) {
+	_, srv := seedDelivery(t)
+	req := httptest.NewRequest("GET", "/opds/v2/download/2/0/", nil)
+	req.Header.Set("Range", "bytes=0-3")
+	w := httptest.NewRecorder()
+	newMux(srv).ServeHTTP(w, req)
+	if w.Code != http.StatusPartialContent {
+		t.Fatalf("code = %d", w.Code)
+	}
+	if w.Body.String() != "ZIP-" {
+		t.Fatalf("body = %q", w.Body.String())
+	}
+}
+
+func TestDownloadZipFlag(t *testing.T) {
+	_, srv := seedDelivery(t)
+	w := doGet(t, srv, "/opds/v2/download/1/1/")
+	if w.Code != http.StatusOK {
+		t.Fatalf("code = %d", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, mimeFB2Zip) {
+		t.Fatalf("content-type = %q", ct)
+	}
+	if cd := w.Header().Get("Content-Disposition"); cd != `attachment; filename="Prostaja_kniga.fb2.zip"` {
+		t.Fatalf("content-disposition = %q", cd)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(zr.File) != 1 || zr.File[0].Name != "Prostaja_kniga.fb2" {
+		t.Fatalf("zip entries = %+v", zr.File)
+	}
+	rc, err := zr.File[0].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != plainContent {
+		t.Fatalf("zip entry body = %q", string(data))
+	}
+}
+
+func TestDownloadArchiveAndInp(t *testing.T) {
+	_, srv := seedDelivery(t)
+	for _, uid := range []string{"2", "3"} {
+		w := doGet(t, srv, "/opds/v2/download/"+uid+"/0/")
+		if w.Code != http.StatusOK {
+			t.Fatalf("uid %s: code = %d", uid, w.Code)
+		}
+		if w.Body.String() != zipFb2Content {
+			t.Fatalf("uid %s: body = %q", uid, w.Body.String())
+		}
+	}
+	w := doGet(t, srv, "/opds/v2/download/99/0/")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unknown uid code = %d", w.Code)
+	}
+}
+
+func TestDownloadRouting(t *testing.T) {
+	_, srv := seedDelivery(t)
+	if w := doGet(t, srv, "/opds/v2/download/1/5/"); w.Code != http.StatusNotFound {
+		t.Fatalf("bad flag code = %d", w.Code)
+	}
+	if w := doGet(t, srv, "/opds/v2/download/1/"); w.Code != http.StatusNotFound {
+		t.Fatalf("missing flag code = %d", w.Code)
+	}
+	req := httptest.NewRequest("GET", "/opds/download/1/0/", nil)
+	w := httptest.NewRecorder()
+	newMux(srv).ServeHTTP(w, req)
+	if w.Code != http.StatusMovedPermanently {
+		t.Fatalf("legacy code = %d", w.Code)
+	}
+	if loc := w.Header().Get("Location"); loc != "/opds/v2/download/1/0/" {
+		t.Fatalf("legacy location = %q", loc)
+	}
+}
+
+func TestDownloadFilenameSetting(t *testing.T) {
+	st, srv := seedDelivery(t)
+	setSetting(t, st, "GOSOPDS_TITLE_AS_FILENAME", "false")
+	w := doGet(t, srv, "/opds/v2/download/1/0/")
+	if cd := w.Header().Get("Content-Disposition"); cd != `attachment; filename="plain.fb2"` {
+		t.Fatalf("content-disposition = %q", cd)
+	}
+}
+
+func TestBookEntryDeliveryLinks(t *testing.T) {
+	st, srv := seedDelivery(t)
+	var fb2, epub Entry
+	srv.st.View(func(tx *bolt.Tx) error {
+		b1, _ := store.GetBook(tx, 1)
+		b4, _ := store.GetBook(tx, 4)
+		ds := loadDeliverySettings(srv.st)
+		fb2 = srv.bookEntry(tx, b1, ds)
+		epub = srv.bookEntry(tx, b4, ds)
+		return nil
+	})
+	if fb2.Alternate != "/opds/v2/download/1/0/" {
+		t.Fatalf("alternate = %q", fb2.Alternate)
+	}
+	var acq0, acq1 string
+	for _, l := range fb2.Links {
+		if l.Rel == relAcqOpenAccess && l.Href == "/opds/v2/download/1/0/" {
+			acq0 = l.Type
+		}
+		if l.Rel == relAcqOpenAccess && l.Href == "/opds/v2/download/1/1/" {
+			acq1 = l.Type
+		}
+	}
+	if acq0 != mimeFB2 || acq1 != mimeFB2Zip {
+		t.Fatalf("fb2 acq links = %q / %q", acq0, acq1)
+	}
+	for _, l := range epub.Links {
+		if l.Href == "/opds/v2/download/4/1/" {
+			t.Fatalf("epub must not announce zip link: %+v", l)
+		}
+		if l.Rel == relAcqOpenAccess && l.Href == "/opds/v2/download/4/0/" && l.Type != mimeEPUB {
+			t.Fatalf("epub acq type = %q", l.Type)
+		}
+	}
+	setSetting(t, st, "GOSOPDS_FB2TOEPUB", "/bin/true")
+	setSetting(t, st, "GOSOPDS_FB2TOMOBI", "/bin/true")
+	var convEpub, convMobi bool
+	srv.st.View(func(tx *bolt.Tx) error {
+		b1, _ := store.GetBook(tx, 1)
+		ds := loadDeliverySettings(srv.st)
+		e := srv.bookEntry(tx, b1, ds)
+		for _, l := range e.Links {
+			if l.Href == "/opds/v2/convert/1/epub/" && l.Type == mimeEPUB {
+				convEpub = true
+			}
+			if l.Href == "/opds/v2/convert/1/mobi/" && l.Type == mimeMOBI {
+				convMobi = true
+			}
+		}
+		return nil
+	})
+	if !convEpub || !convMobi {
+		t.Fatalf("convert links epub=%v mobi=%v", convEpub, convMobi)
+	}
+}
+
+func TestConvertOK(t *testing.T) {
+	st, srv := seedDelivery(t)
+	script := writeScript(t, t.TempDir(), "printf 'CONVERTED-EPUB' > \"$2\"\n")
+	setSetting(t, st, "GOSOPDS_FB2TOEPUB", script)
+	w := doGet(t, srv, "/opds/v2/convert/1/epub/")
+	if w.Code != http.StatusOK {
+		t.Fatalf("code = %d body: %s", w.Code, w.Body.String())
+	}
+	if w.Body.String() != "CONVERTED-EPUB" {
+		t.Fatalf("body = %q", w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, mimeEPUB) {
+		t.Fatalf("content-type = %q", ct)
+	}
+	if cd := w.Header().Get("Content-Disposition"); cd != `attachment; filename="Prostaja_kniga.epub"` {
+		t.Fatalf("content-disposition = %q", cd)
+	}
+}
+
+func TestConvertFromArchive(t *testing.T) {
+	st, srv := seedDelivery(t)
+	script := writeScript(t, t.TempDir(), `case "$1" in *.fb2) cp "$1" "$2" ;; *) exit 1 ;; esac`)
+	setSetting(t, st, "GOSOPDS_FB2TOEPUB", script)
+	w := doGet(t, srv, "/opds/v2/convert/2/epub/")
+	if w.Code != http.StatusOK {
+		t.Fatalf("code = %d", w.Code)
+	}
+	if w.Body.String() != zipFb2Content {
+		t.Fatalf("body = %q", w.Body.String())
+	}
+}
+
+func TestConvertMobi(t *testing.T) {
+	st, srv := seedDelivery(t)
+	script := writeScript(t, t.TempDir(), "printf 'MOBI-OUT' > \"$2\"\n")
+	setSetting(t, st, "GOSOPDS_FB2TOMOBI", script)
+	w := doGet(t, srv, "/opds/v2/convert/1/mobi/")
+	if w.Code != http.StatusOK {
+		t.Fatalf("code = %d", w.Code)
+	}
+	if w.Body.String() != "MOBI-OUT" {
+		t.Fatalf("body = %q", w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, mimeMOBI) {
+		t.Fatalf("content-type = %q", ct)
+	}
+}
+
+func TestConvertFailures(t *testing.T) {
+	st, srv := seedDelivery(t)
+	if w := doGet(t, srv, "/opds/v2/convert/1/epub/"); w.Code != http.StatusNotFound {
+		t.Fatalf("unconfigured code = %d", w.Code)
+	}
+	script := writeScript(t, t.TempDir(), "exit 1\n")
+	setSetting(t, st, "GOSOPDS_FB2TOEPUB", script)
+	if w := doGet(t, srv, "/opds/v2/convert/1/epub/"); w.Code != http.StatusNotFound {
+		t.Fatalf("failing converter code = %d", w.Code)
+	}
+	if w := doGet(t, srv, "/opds/v2/convert/4/epub/"); w.Code != http.StatusNotFound {
+		t.Fatalf("non-fb2 code = %d", w.Code)
+	}
+	if w := doGet(t, srv, "/opds/v2/convert/1/xml/"); w.Code != http.StatusNotFound {
+		t.Fatalf("unknown type code = %d", w.Code)
+	}
+	if w := doGet(t, srv, "/opds/v2/convert/99/epub/"); w.Code != http.StatusNotFound {
+		t.Fatalf("unknown uid code = %d", w.Code)
+	}
+}

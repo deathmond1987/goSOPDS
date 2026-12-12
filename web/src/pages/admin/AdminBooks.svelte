@@ -1,0 +1,210 @@
+<script>
+  import { api } from '../../api.js'
+  import Link from '../../components/Link.svelte'
+
+  let searchtype = $state('all')
+  let searchterms = $state('')
+  let page = $state(1)
+  let data = $state(null)
+  let error = $state('')
+  let msg = $state('')
+  let busy = $state(false)
+  let edit = $state(null)
+  let token = 0
+
+  async function load() {
+    return fetchPage(searchtype, searchterms, page)
+  }
+
+  async function fetchPage(st, sr, p) {
+    const t = ++token
+    try {
+      const d = await api.adminBooks({ searchtype: st, searchterms: sr, page: p, limit: 50 })
+      if (t === token) {
+        data = d
+        error = ''
+      }
+    } catch (e) {
+      if (t === token) error = e.message
+    }
+  }
+
+  $effect(() => {
+    const st = searchtype
+    const sr = searchterms
+    page = 1
+    fetchPage(st, sr, 1)
+  })
+
+  function submit() {
+    fetchPage(searchtype, searchterms, page)
+  }
+
+  function back() {
+    page = Math.max(1, page - 1)
+    fetchPage(searchtype, searchterms, page)
+  }
+
+  function forward() {
+    page = page + 1
+    fetchPage(searchtype, searchterms, page)
+  }
+
+  function fmtSize(n) {
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' МБ'
+    if (n >= 1024) return Math.round(n / 1024) + ' КБ'
+    return n + ' Б'
+  }
+
+  async function openEdit(b) {
+    try {
+      const d = await api.adminBook(b.uid)
+      edit = {
+        uid: b.uid,
+        title: d.book.title,
+        annotation: d.book.annotation || '',
+        docdate: d.book.docdate || '',
+        avail: d.book.avail,
+      }
+      msg = ''
+    } catch (e) {
+      msg = 'Ошибка: ' + e.message
+    }
+  }
+
+  async function saveEdit() {
+    busy = true
+    msg = ''
+    try {
+      await api.adminSaveBook(edit.uid, {
+        title: edit.title,
+        annotation: edit.annotation,
+        docdate: edit.docdate,
+        avail: Number(edit.avail),
+      })
+      msg = 'Сохранено'
+      edit = null
+      await load()
+    } catch (e) {
+      msg = 'Ошибка: ' + e.message
+    } finally {
+      busy = false
+    }
+  }
+
+  async function del(b) {
+    if (!confirm(`Удалить «${b.title}» логически (avail=0)?`)) return
+    busy = true
+    msg = ''
+    try {
+      await api.adminDeleteBook(b.uid)
+      msg = 'Удалено (avail=0)'
+      if (edit && edit.uid === b.uid) edit = null
+      await load()
+    } catch (e) {
+      msg = 'Ошибка: ' + e.message
+    } finally {
+      busy = false
+    }
+  }
+</script>
+
+<form class="search" onsubmit={(e) => { e.preventDefault(); submit() }}>
+  <select bind:value={searchtype}>
+    <option value="all">Все книги</option>
+    <option value="m">Поиск по заголовку</option>
+    <option value="b">С начала заголовка</option>
+    <option value="a">По автору</option>
+    <option value="s">По серии</option>
+    <option value="g">По жанру</option>
+  </select>
+  <input type="text" bind:value={searchterms} placeholder="поисковый запрос" />
+  <button type="submit" disabled={busy}>Найти</button>
+</form>
+
+{#if msg}
+  <p class="muted">{msg}</p>
+{/if}
+
+{#if error}
+  <div class="card">Ошибка: {error}</div>
+{:else if !data}
+  <div class="card">Загрузка...</div>
+{:else}
+  {#if edit}
+    <div class="card editcard">
+      <h3>Правка книги #{edit.uid}</h3>
+      <label>Заголовок
+        <input type="text" size="60" bind:value={edit.title} disabled={busy} />
+      </label>
+      <label>Дата
+        <input type="text" size="12" bind:value={edit.docdate} disabled={busy} placeholder="2020-01-01" />
+      </label>
+      <label>Доступность
+        <select bind:value={edit.avail} disabled={busy}>
+          <option value={2}>2 — есть</option>
+          <option value={1}>1 — есть (просто)</option>
+          <option value={0}>0 — удалена</option>
+        </select>
+      </label>
+      <label>Аннотация
+        <textarea rows="6" bind:value={edit.annotation} disabled={busy}></textarea>
+      </label>
+      <button onclick={saveEdit} disabled={busy}>Сохранить</button>
+      <button onclick={() => { edit = null }} disabled={busy} class="ghost">Отмена</button>
+    </div>
+  {/if}
+  <table class="grid">
+    <thead>
+      <tr>
+        <th>UID</th>
+        <th>Заголовок</th>
+        <th>Каталог</th>
+        <th>Размер</th>
+        <th>Статус</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {#if !data.items.length}
+        <tr><td colspan="6" class="muted">Пусто</td></tr>
+      {/if}
+      {#each data.items as b (b.uid)}
+        <tr>
+          <td>{b.uid}</td>
+          <td>
+            <Link href={`/book/${b.uid}`}>{b.title}</Link>
+            <div class="muted small">{b.authors ? b.authors.join(', ') : ''}</div>
+          </td>
+          <td class="muted small">{b.catalog}</td>
+          <td class="muted small">{fmtSize(b.filesize)}</td>
+          <td>
+            {#if b.avail === 0}
+              <span class="badge">удалена</span>
+            {:else}
+              <span class="badge ok">avail={b.avail}</span>
+            {/if}
+          </td>
+          <td>
+            <button onclick={() => openEdit(b)} disabled={busy}>Правка</button>
+            <button onclick={() => del(b)} disabled={busy} class="danger">Удалить</button>
+          </td>
+        </tr>
+      {/each}
+    </tbody>
+  </table>
+  <div class="pager">
+    <button onclick={back} disabled={page <= 1 || busy}>&larr; Назад</button>
+    <span>Стр. {data.page} из {data.pages || 1} (всего {data.total})</span>
+    <button onclick={forward} disabled={page >= data.pages || busy}>Вперёд &rarr;</button>
+  </div>
+{/if}
+
+<style>
+  .editcard label { display: block; margin: 0.4rem 0; }
+  .editcard textarea { width: 100%; }
+  button.ghost { background: transparent; color: inherit; }
+  button.danger { background: #a33; color: #fff; border-color: #a33; }
+  .badge.ok { color: var(--accent); }
+  .small { font-size: 0.8rem; }
+</style>

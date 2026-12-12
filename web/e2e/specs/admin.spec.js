@@ -1,0 +1,118 @@
+import { test, expect } from '@playwright/test'
+import { login } from './helpers.js'
+
+test('вкладки админки переключаются', async ({ page }) => {
+  await login(page)
+  await page.goto('/admin')
+  await expect(page.getByRole('heading', { level: 1, name: 'Админка' })).toBeVisible()
+  for (const tab of ['Настройки', 'Книги', 'Каталог', 'Пользователи', 'Torrent', 'Телеграм-бот', 'Прокси']) {
+    await expect(page.getByRole('button', { name: tab, exact: true })).toBeVisible()
+  }
+  await page.getByRole('button', { name: 'Книги', exact: true }).click()
+  await expect(page).toHaveURL(/tab=books/)
+  await expect(page.getByRole('button', { name: 'Книги', exact: true })).toHaveClass(/current/)
+  await page.getByRole('button', { name: 'Каталог', exact: true }).click()
+  await expect(page).toHaveURL(/tab=catalog/)
+  await page.getByRole('button', { name: 'Torrent', exact: true }).click()
+  await expect(page).toHaveURL(/tab=torrent/)
+  await expect(page.getByRole('heading', { name: 'Состояние' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Настройки torrent' })).toBeVisible()
+  await page.getByRole('button', { name: 'Телеграм-бот', exact: true }).click()
+  await expect(page).toHaveURL(/tab=telebot/)
+  await page.getByRole('button', { name: 'Прокси', exact: true }).click()
+  await expect(page).toHaveURL(/tab=proxy/)
+  await page.getByRole('button', { name: 'Пользователи', exact: true }).click()
+  await expect(page).toHaveURL(/tab=users/)
+  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+  await expect(page).toHaveURL(/tab=settings/)
+})
+
+test('настройки бота и torrent вынесены на отдельные вкладки', async ({ page }) => {
+  await login(page)
+  await page.goto('/admin?tab=settings')
+  await expect(page.locator('table.grid').getByText('GOSOPDS_TELEBOT_ENABLE')).toHaveCount(0)
+  await expect(page.locator('table.grid').getByText('GOSOPDS_TORRENT_ENABLED')).toHaveCount(0)
+  await expect(page.getByText('вынесены на отдельные вкладки')).toBeVisible()
+
+  await page.goto('/admin?tab=telebot')
+  await expect(page.getByRole('heading', { name: 'Настройки Telegram-бота' })).toBeVisible()
+  await expect(page.locator('table.grid tbody tr').filter({ hasText: 'GOSOPDS_TELEBOT_ENABLE' })).toBeVisible()
+  await expect(page.locator('table.grid tbody tr').filter({ hasText: 'GOSOPDS_TELEBOT_PROXY' })).toHaveCount(0)
+
+  await page.goto('/admin?tab=proxy')
+  await expect(page.getByRole('heading', { name: 'Прокси' })).toBeVisible()
+  await expect(page.locator('table.grid tbody tr').filter({ hasText: 'GOSOPDS_TELEBOT_PROXY' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Проверить соединение' })).toBeVisible()
+})
+
+test('настройка сохраняется, применяется и сбрасывается', async ({ page }) => {
+  await login(page)
+  await page.goto('/admin?tab=settings')
+  const row = page.locator('table.grid tbody tr').filter({ hasText: 'GOSOPDS_TITLE' }).first()
+  await expect(row).toBeVisible()
+  await row.locator('input[type="text"]').fill('UI E2E Title')
+  await row.getByRole('button', { name: 'Сохранить' }).click()
+  await expect(page.getByText('Сохранено: GOSOPDS_TITLE')).toBeVisible()
+
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('UI E2E Title')
+
+  await page.goto('/admin?tab=settings')
+  const row2 = page.locator('table.grid tbody tr').filter({ hasText: 'GOSOPDS_TITLE' }).first()
+  await row2.getByRole('button', { name: 'Сброс' }).click()
+  await expect(page.getByText('Сброшен default: GOSOPDS_TITLE')).toBeVisible()
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('UI E2E Title')
+})
+
+test('некорректное значение настройки показывает ошибку', async ({ page }) => {
+  await login(page)
+  await page.goto('/admin?tab=settings')
+  const row = page.locator('table.grid tbody tr').filter({ hasText: 'GOSOPDS_COVER_THUMB_SIZE' })
+  await expect(row).toBeVisible()
+  await row.locator('input[type="number"]').fill('')
+  await row.getByRole('button', { name: 'Сохранить' }).click()
+  await expect(page.getByText(/Ошибка:/)).toBeVisible()
+})
+
+test('вкладка книги: список и правка с отменой', async ({ page }) => {
+  await login(page)
+  await page.goto('/admin?tab=books')
+  const rows = page.locator('table.grid tbody tr')
+  await expect(rows.first()).toBeVisible()
+  expect(await rows.count()).toBeGreaterThan(0)
+  await rows.first().getByRole('button', { name: 'Правка' }).click()
+  await expect(page.locator('.editcard')).toContainText('Правка книги #')
+  await page.locator('.editcard').getByRole('button', { name: 'Отмена' }).click()
+  await expect(page.locator('.editcard')).toHaveCount(0)
+})
+
+test('вкладка каталог: создание и удаление узла', async ({ page }) => {
+  page.on('dialog', (d) => d.accept())
+  await login(page)
+  await page.goto('/admin?tab=catalog')
+  await page.locator('input[placeholder="например Lib или ."]').fill('.')
+  await page.locator('.card input[type="text"]').nth(1).fill('E2ENode')
+  await page.getByRole('button', { name: 'Создать', exact: true }).first().click()
+  await expect(page.getByText('Создан узел: E2ENode')).toBeVisible()
+  const row = page.locator('table.grid tbody tr').filter({ hasText: 'E2ENode' })
+  await expect(row).toBeVisible()
+  await row.getByRole('button', { name: 'Удалить' }).click()
+  await expect(page.getByText('Удалён:')).toBeVisible()
+  await expect(row).toHaveCount(0)
+})
+
+test('вкладка пользователи: создание и удаление', async ({ page }) => {
+  page.on('dialog', (d) => d.accept())
+  await login(page)
+  await page.goto('/admin?tab=users')
+  await expect(page.locator('table.grid tbody tr').filter({ hasText: 'admin' })).toBeVisible()
+  await page.locator('input[size="20"]').first().fill('e2etest')
+  await page.locator('input[type="password"]').first().fill('secret1234')
+  await page.getByRole('button', { name: 'Создать', exact: true }).click()
+  await expect(page.getByText('Создан пользователь: e2etest')).toBeVisible()
+  const row = page.locator('table.grid tbody tr').filter({ hasText: 'e2etest' })
+  await expect(row).toBeVisible()
+  await row.getByRole('button', { name: 'Удалить' }).click()
+  await expect(row).toHaveCount(0)
+})

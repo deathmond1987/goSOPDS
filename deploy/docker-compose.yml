@@ -1,0 +1,20 @@
+services:
+  gosopds:
+    build: ..
+    environment:
+      GOSOPDS_DATA_DIR: /data
+      GOSOPDS_LISTEN_ADDR: ":8080"
+      GOSOPDS_ROOT_LIB: /library
+      GOSOPDS_INPX_ENABLE: "true"
+      GOSOPDS_INPX_SKIP_UNCHANGED: "true"
+      GOSOPDS_COVER_CACHE_MB: "512"
+    command: ["serve"]
+    ports:
+      - "18090:8080"
+    volumes:
+      - gosopds-data:/data
+      - ${GOSOPDS_LIBRARY:-./library}:/library:ro
+    restart: unless-stopped
+
+volumes:
+  gosopds-data:

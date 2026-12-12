@@ -1,0 +1,547 @@
+package torrent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+
+	"gosopds/internal/config"
+	"gosopds/internal/store"
+)
+
+const bucketName = "torrent"
+
+const (
+	StatusIdle      = "idle"
+	StatusVerifying = "verifying"
+	StatusFetching  = "fetching"
+	StatusPlacing   = "placing"
+	StatusDone      = "done"
+	StatusStopped   = "stopped"
+	StatusError     = "error"
+)
+
+type stateDoc struct {
+	InfoHash   string `json:"infohash,omitempty"`
+	Status     string `json:"status"`
+	Name       string `json:"name,omitempty"`
+	Downloaded int64  `json:"downloaded"`
+	Total      int64  `json:"total"`
+	Peers      int    `json:"peers"`
+	LastSync   string `json:"last_sync,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+type Status struct {
+	Prune           bool     `json:"prune"`
+	HasMagnet       bool     `json:"has_magnet"`
+	TorrentPath     string   `json:"torrent_path,omitempty"`
+	StagingDir      string   `json:"staging_dir"`
+	ProxyConfigured bool     `json:"proxy_configured"`
+	State           stateDoc `json:"state"`
+}
+
+type torrentSettings struct {
+	magnet      string
+	torrentPath string
+	prune       bool
+	dir         string
+	proxy       string
+}
+
+func loadTorrentSettings(st *store.Store) torrentSettings {
+	s := torrentSettings{prune: true}
+	_ = st.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(bucketNameSettings))
+		get := func(key string, dst *string) {
+			if v := b.Get([]byte(key)); v != nil {
+				var rec store.Setting
+				if json.Unmarshal(v, &rec) == nil {
+					*dst = rec.Value
+				}
+			}
+		}
+		get("GOSOPDS_TORRENT_MAGNET", &s.magnet)
+		get("GOSOPDS_TORRENT_TORRENT", &s.torrentPath)
+		get("GOSOPDS_TORRENT_DIR", &s.dir)
+		get("GOSOPDS_PROXY", &s.proxy)
+		if v := b.Get([]byte("GOSOPDS_TORRENT_PRUNE")); v != nil {
+			var rec store.Setting
+			if json.Unmarshal(v, &rec) == nil {
+				s.prune = rec.Value != "false"
+			}
+		}
+		return nil
+	})
+	return s
+}
+
+const bucketNameSettings = "settings"
+
+type FetchRequest struct {
+	Magnet         string
+	TorrentPath    string
+	StagingDir     string
+	LibraryRoot    string
+	Proxy          string
+	Cache          *PieceCache
+	VerifyProgress func(done, total int64)
+	Progress       func(downloaded, total int64, peers int)
+}
+
+type Fetcher interface {
+	Fetch(ctx context.Context, req FetchRequest) (*TorrentInfo, error)
+}
+
+type Engine struct {
+	st      *store.Store
+	cfg     config.Config
+	log     *slog.Logger
+	scan    func(source string)
+	fetcher Fetcher
+	cache   *PieceCache
+
+	mu       sync.Mutex
+	cancelFn context.CancelFunc
+}
+
+func NewEngine(st *store.Store, cfg config.Config, log *slog.Logger) *Engine {
+	return &Engine{st: st, cfg: cfg, log: log, fetcher: NewAnacrolixFetcher(log), cache: &PieceCache{st: st}}
+}
+
+func (e *Engine) SetScanCallback(fn func(source string)) { e.scan = fn }
+
+func (e *Engine) SetFetcher(f Fetcher) { e.fetcher = f }
+
+func (e *Engine) StagingDir(s torrentSettings) string {
+	if s.dir != "" {
+		return s.dir
+	}
+	return filepath.Join(e.cfg.DataDir, "torrent-staging")
+}
+
+func (e *Engine) Run(ctx context.Context) {
+	tick := time.NewTicker(30 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			e.tick(ctx)
+		}
+	}
+}
+
+func (e *Engine) tick(ctx context.Context) {
+	s := loadTorrentSettings(e.st)
+	if s.magnet == "" && s.torrentPath == "" {
+		return
+	}
+	e.mu.Lock()
+	running := e.cancelFn != nil
+	e.mu.Unlock()
+	if running {
+		return
+	}
+	peek, err := e.peekMeta(s)
+	if err != nil {
+		e.saveState(stateDoc{Status: StatusError, Error: err.Error()})
+		e.log.Error("torrent: meta parse failed", "error", err)
+		return
+	}
+	state := e.loadState()
+	if state.InfoHash == peek.InfoHash && (state.Status == StatusDone || state.Status == StatusStopped) {
+		return
+	}
+	if err := e.runSync(ctx, s, peek); err != nil {
+		e.log.Error("torrent: sync failed", "error", err)
+	}
+}
+
+func (e *Engine) peekMeta(s torrentSettings) (*TorrentInfo, error) {
+	if s.torrentPath != "" {
+		data, err := os.ReadFile(s.torrentPath)
+		if err != nil {
+			return nil, fmt.Errorf("torrent: read torrent file: %w", err)
+		}
+		return ParseTorrent(data)
+	}
+	if s.magnet != "" {
+		m, err := ParseMagnet(s.magnet)
+		if err != nil {
+			return nil, err
+		}
+		return &TorrentInfo{InfoHash: m.InfoHash, Name: m.DisplayName}, nil
+	}
+	return nil, fmt.Errorf("torrent: neither magnet nor torrent path set")
+}
+
+func (e *Engine) SyncNow(ctx context.Context) error {
+	s := loadTorrentSettings(e.st)
+	peek, err := e.peekMeta(s)
+	if err != nil {
+		return err
+	}
+	return e.runSync(ctx, s, peek)
+}
+
+func (e *Engine) Stop() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cancelFn == nil {
+		return false
+	}
+	e.cancelFn()
+	return true
+}
+
+func (e *Engine) Resync(ctx context.Context) error {
+	e.Stop()
+	for i := 0; i < 100; i++ {
+		e.mu.Lock()
+		running := e.cancelFn != nil
+		e.mu.Unlock()
+		if !running {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return e.SyncNow(ctx)
+}
+
+func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentInfo) error {
+	e.mu.Lock()
+	if e.cancelFn != nil {
+		e.mu.Unlock()
+		return fmt.Errorf("torrent sync already running")
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	e.cancelFn = cancel
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.cancelFn = nil
+		e.mu.Unlock()
+	}()
+
+	staging := e.StagingDir(s)
+	e.saveState(stateDoc{Status: StatusVerifying, InfoHash: peek.InfoHash, Name: peek.Name})
+	meta, err := e.fetcher.Fetch(cctx, FetchRequest{
+		Magnet:      s.magnet,
+		TorrentPath: s.torrentPath,
+		StagingDir:  staging,
+		LibraryRoot: e.cfg.RootLib,
+		Proxy:       s.proxy,
+		Cache:       e.cache,
+		VerifyProgress: func(done, total int64) {
+			e.saveState(stateDoc{Status: StatusVerifying, InfoHash: peek.InfoHash, Name: peek.Name,
+				Downloaded: done, Total: total})
+		},
+		Progress: func(downloaded, total int64, peers int) {
+			e.saveState(stateDoc{Status: StatusFetching, InfoHash: peek.InfoHash, Name: peek.Name,
+				Downloaded: downloaded, Total: total, Peers: peers})
+		},
+	})
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			e.saveState(stateDoc{Status: StatusStopped, InfoHash: peek.InfoHash, Name: peek.Name})
+			return err
+		}
+		e.saveState(stateDoc{Status: StatusError, InfoHash: peek.InfoHash, Name: peek.Name, Error: err.Error()})
+		return fmt.Errorf("torrent: fetch: %w", err)
+	}
+
+	if len(meta.Changed) > 0 {
+		e.saveState(stateDoc{Status: StatusPlacing, InfoHash: meta.InfoHash, Name: meta.Name,
+			Downloaded: meta.TotalSize, Total: meta.TotalSize})
+		if err := placeChanged(staging, meta, e.cfg.RootLib); err != nil {
+			e.saveState(stateDoc{Status: StatusError, InfoHash: meta.InfoHash, Name: meta.Name, Error: err.Error()})
+			return fmt.Errorf("torrent: place: %w", err)
+		}
+	}
+	e.cleanupStaging(staging, meta.InfoHash)
+	if s.prune {
+		tracked := e.loadTracked()
+		deleted := pruneTracked(tracked, meta, e.cfg.RootLib, e.log)
+		for _, p := range deleted {
+			e.log.Info("torrent: pruned file", "path", p)
+		}
+	}
+	e.saveTracked(meta)
+	e.saveState(stateDoc{Status: StatusDone, InfoHash: meta.InfoHash, Name: meta.Name,
+		Downloaded: meta.TotalSize, Total: meta.TotalSize, LastSync: store.NowRFC3339()})
+	e.log.Info("torrent: sync finished", "infohash", meta.InfoHash, "files", len(meta.Files),
+		"changed", len(meta.Changed), "bytes", meta.TotalSize)
+	if e.scan != nil {
+		e.scan("torrent_sync")
+	}
+	return nil
+}
+
+func (e *Engine) loadState() stateDoc {
+	var st stateDoc
+	_ = e.st.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(bucketName))
+		if v := b.Get([]byte("state")); v != nil {
+			_ = json.Unmarshal(v, &st)
+		}
+		return nil
+	})
+	return st
+}
+
+func (e *Engine) saveState(doc stateDoc) {
+	raw, _ := json.Marshal(doc)
+	_ = e.st.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(bucketName))
+		return b.Put([]byte("state"), raw)
+	})
+}
+
+func (e *Engine) loadTracked() []string {
+	var out []string
+	_ = e.st.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(bucketName))
+		if v := b.Get([]byte("files")); v != nil {
+			_ = json.Unmarshal(v, &out)
+		}
+		return nil
+	})
+	return out
+}
+
+func (e *Engine) saveTracked(meta *TorrentInfo) {
+	top := topDir(meta)
+	paths := make([]string, 0, len(meta.Files))
+	for _, f := range meta.Files {
+		paths = append(paths, stripTop(top, f.Path))
+	}
+	raw, _ := json.Marshal(paths)
+	_ = e.st.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(bucketName))
+		return b.Put([]byte("files"), raw)
+	})
+}
+
+func (e *Engine) Status() Status {
+	s := loadTorrentSettings(e.st)
+	return Status{
+		Prune:           s.prune,
+		HasMagnet:       s.magnet != "",
+		TorrentPath:     s.torrentPath,
+		StagingDir:      e.StagingDir(s),
+		ProxyConfigured: s.proxy != "",
+		State:           e.loadState(),
+	}
+}
+
+func topDir(meta *TorrentInfo) string {
+	if len(meta.Files) == 0 {
+		return ""
+	}
+	first := meta.Files[0].Path
+	i := strings.IndexByte(first, '/')
+	if i <= 0 {
+		return ""
+	}
+	top := first[:i]
+	for _, f := range meta.Files[1:] {
+		j := strings.IndexByte(f.Path, '/')
+		if j <= 0 || f.Path[:j] != top {
+			return ""
+		}
+	}
+	return top
+}
+
+func stripTop(top, p string) string {
+	if top == "" {
+		return p
+	}
+	return strings.TrimPrefix(p, top+"/")
+}
+
+func placeChanged(staging string, meta *TorrentInfo, root string) error {
+	if meta.PieceLength <= 0 {
+		return fmt.Errorf("place: bad piece length")
+	}
+	piecesDir := filepath.Join(staging, meta.InfoHash, "pieces")
+	layouts := buildLayouts(meta.Files, topDir(meta))
+	byRel := make(map[string]int, len(layouts))
+	for i, l := range layouts {
+		byRel[l.Rel] = i
+	}
+	for _, rel := range meta.Changed {
+		i, ok := byRel[rel]
+		if !ok {
+			return fmt.Errorf("place: file not in torrent: %s", rel)
+		}
+		l := layouts[i]
+		if l.Length <= 0 {
+			continue
+		}
+		dst := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		tmp := dst + ".torrent-tmp"
+		if err := assembleFile(piecesDir, layouts, root, meta, l, tmp); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+	}
+	return nil
+}
+
+func assembleFile(piecesDir string, layouts []fileLayout, root string, meta *TorrentInfo, l fileLayout, tmp string) (err error) {
+	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	pl := meta.PieceLength
+	scratch := make([]byte, pl)
+	p0 := l.Off / pl
+	p1 := (l.Off + l.Length - 1) / pl
+	for p := p0; p <= p1; p++ {
+		pStart := p * pl
+		ovS, ovE := pStart, pStart+pl
+		if ovS < l.Off {
+			ovS = l.Off
+		}
+		if ovE > l.Off+l.Length {
+			ovE = l.Off + l.Length
+		}
+		if rerr := readPieceBytes(piecesDir, layouts, root, meta.TotalSize, pl, int(p), scratch); rerr != nil {
+			return rerr
+		}
+		if _, werr := out.WriteAt(scratch[ovS-pStart:ovE-pStart], ovS-l.Off); werr != nil {
+			return werr
+		}
+	}
+	return nil
+}
+
+func readPieceBytes(piecesDir string, layouts []fileLayout, root string, total, pl int64, idx int, buf []byte) error {
+	pLen := pieceLenFor(total, pl, idx)
+	if int64(len(buf)) < pLen {
+		return fmt.Errorf("place: piece buffer too small")
+	}
+	buf = buf[:pLen]
+	if f, err := os.Open(storeFilePath(piecesDir, idx)); err == nil {
+		n, rerr := io.ReadFull(f, buf)
+		f.Close()
+		if rerr == nil && n == len(buf) {
+			return nil
+		}
+		if rerr != nil && rerr != io.ErrUnexpectedEOF && rerr != io.EOF {
+			return rerr
+		}
+	}
+	for i := range buf {
+		buf[i] = 0
+	}
+	gStart := int64(idx) * pl
+	gEnd := gStart + int64(len(buf))
+	covered := int64(0)
+	for i := range layouts {
+		l := &layouts[i]
+		if l.Length <= 0 {
+			continue
+		}
+		lo, hi := l.Off, l.Off+l.Length
+		if hi <= gStart || lo >= gEnd {
+			continue
+		}
+		ovS, ovE := max64(gStart, lo), min64(gEnd, hi)
+		f, err := os.Open(filepath.Join(root, l.Rel))
+		if err != nil {
+			return err
+		}
+		n, rerr := f.ReadAt(buf[ovS-gStart:ovE-gStart], ovS-l.Off)
+		f.Close()
+		if rerr != nil && rerr != io.EOF {
+			return rerr
+		}
+		if int64(n) < ovE-ovS {
+			return io.ErrUnexpectedEOF
+		}
+		covered += int64(n)
+	}
+	if covered != int64(len(buf)) {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+func (e *Engine) cleanupStaging(staging, infoHash string) {
+	if staging == "" {
+		return
+	}
+	_ = os.RemoveAll(filepath.Join(staging, infoHash, "pieces"))
+	entries, err := os.ReadDir(staging)
+	if err != nil {
+		return
+	}
+	for _, en := range entries {
+		if !en.IsDir() {
+			continue
+		}
+		name := en.Name()
+		if len(name) == 40 && isHexLower(name) && name != infoHash {
+			if err := os.RemoveAll(filepath.Join(staging, name)); err == nil {
+				e.log.Info("torrent: removed old staging dir", "infohash", name)
+			}
+		}
+	}
+}
+
+func isHexLower(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func pruneTracked(tracked []string, meta *TorrentInfo, root string, log *slog.Logger) []string {
+	top := topDir(meta)
+	inTorrent := map[string]bool{}
+	for _, f := range meta.Files {
+		inTorrent[stripTop(top, f.Path)] = true
+	}
+	var deleted []string
+	for _, p := range tracked {
+		if inTorrent[p] {
+			continue
+		}
+		full := filepath.Join(root, p)
+		if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
+			log.Warn("torrent: prune failed", "path", p, "error", err)
+			continue
+		}
+		deleted = append(deleted, p)
+	}
+	return deleted
+}
