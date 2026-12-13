@@ -601,10 +601,18 @@ func TestCommands(t *testing.T) {
 	if !contains(texts(f.snapshot(), "sendMessage"), "Результаты ограничены 10 книгами") {
 		t.Fatal("help message missing")
 	}
-	before := len(f.snapshot())
 	b.handleUpdate(ctx, api, bs, msgUpdate(3, 100, 100, "/foobar"))
-	if len(f.snapshot()) != before {
-		t.Fatal("unknown command must be ignored")
+	if !contains(texts(f.snapshot(), "sendMessage"), "❌ Неизвестная команда") {
+		t.Fatal("unknown command must be answered")
+	}
+	b.handleUpdate(ctx, api, bs, msgUpdate(4, 100, 100, "/helpme"))
+	sent := texts(f.snapshot(), "sendMessage")
+	if last := sent[len(sent)-1]; last != "❌ Неизвестная команда. Доступны /start и /help." {
+		t.Fatalf("command must match exactly, got %q", last)
+	}
+	b.handleUpdate(ctx, api, bs, msgUpdate(5, 100, 100, "/start@gosopds_bot аргумент"))
+	if !contains(texts(f.snapshot(), "sendMessage"), "📚 Добро пожаловать в бот поиска книг!") {
+		t.Fatal("command with mention and args must still work")
 	}
 }
 
@@ -656,8 +664,8 @@ func TestSearchSingleTitleDownloads(t *testing.T) {
 	if !contains(texts(calls, "sendMessage"), "📥 Подготавливаем файл для отправки...") {
 		t.Fatal("download loading message missing")
 	}
-	if len(callsOf(calls, "deleteMessage")) != 1 {
-		t.Fatal("loading message must be deleted")
+	if n := len(callsOf(calls, "deleteMessage")); n != 2 {
+		t.Fatalf("search and download loading messages must both be deleted, got %d", n)
 	}
 	docs := callsOf(calls, "sendDocument")
 	if len(docs) != 1 || docs[0].FileSize != len("content-of-3") {

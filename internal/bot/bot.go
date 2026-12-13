@@ -39,17 +39,15 @@ type Bot struct {
 	mu            sync.Mutex
 	offset        int
 	offsetLoaded  bool
-	processing    map[string]bool
 }
 
 func New(st *store.Store, cv *covers.Cache, cfg config.Config) *Bot {
 	return &Bot{
-		st:         st,
-		cv:         cv,
-		cfg:        cfg,
-		perf:       newPerfCounters(),
-		fm:         newFormatter(defaultBooksPerPage, defaultMaxAnnotation),
-		processing: map[string]bool{},
+		st:   st,
+		cv:   cv,
+		cfg:  cfg,
+		perf: newPerfCounters(),
+		fm:   newFormatter(defaultBooksPerPage, defaultMaxAnnotation),
 	}
 }
 
@@ -282,19 +280,24 @@ func (b *Bot) handleUpdate(ctx context.Context, api *apiClient, bs botSettings, 
 }
 
 func (b *Bot) command(api *apiClient, bs botSettings, chatID int64, userID int64, text string) {
-	switch {
-	case strings.Contains(text, "/start"):
-		if !bs.allowed(userID) {
-			b.send(api, chatID, accessDeniedText, false, nil)
-			return
-		}
+	if !bs.allowed(userID) {
+		b.send(api, chatID, accessDeniedText, false, nil)
+		return
+	}
+	name := text
+	if fields := strings.Fields(name); len(fields) > 0 {
+		name = fields[0]
+	}
+	if at := strings.Index(name, "@"); at > 0 {
+		name = name[:at]
+	}
+	switch strings.ToLower(name) {
+	case "/start":
 		b.send(api, chatID, welcomeMessage(), false, nil)
-	case strings.Contains(text, "/help"):
-		if !bs.allowed(userID) {
-			b.send(api, chatID, accessDeniedText, false, nil)
-			return
-		}
+	case "/help":
 		b.send(api, chatID, helpMessage(bs.maxSearchResults), false, nil)
+	default:
+		b.send(api, chatID, "❌ Неизвестная команда. Доступны /start и /help.", false, nil)
 	}
 }
 
@@ -356,24 +359,6 @@ func (b *Bot) edit(api *apiClient, chatID int64, messageID int, text string, htm
 	}
 }
 
-func (b *Bot) beginRequest(chatID int64, query string, page int) bool {
-	key := fmt.Sprintf("%d_%s_%d", chatID, query, page)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.processing[key] {
-		return false
-	}
-	b.processing[key] = true
-	return true
-}
-
-func (b *Bot) endRequest(chatID int64, query string, page int) {
-	key := fmt.Sprintf("%d_%s_%d", chatID, query, page)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	delete(b.processing, key)
-}
-
 func (b *Bot) genres() map[string]string {
 	var out map[string]string
 	_ = b.st.View(func(tx *bolt.Tx) error {
@@ -394,12 +379,6 @@ func (b *Bot) facets(searchType, variant string, bs botSettings) []facetHit {
 
 func (b *Bot) performSearch(ctx context.Context, api *apiClient, bs botSettings, chatID, userID int64, query string, page int) {
 	start := time.Now()
-	if !b.beginRequest(chatID, query, page) {
-		b.send(api, chatID, "⏳ Поиск уже выполняется, пожалуйста, подождите...", false, nil)
-		return
-	}
-	defer b.endRequest(chatID, query, page)
-
 	loadingID := b.send(api, chatID, "🔍 Выполняем поиск...", false, nil)
 
 	results, searchType := b.searchAll(query, bs)
@@ -428,6 +407,7 @@ func (b *Bot) performSearch(ctx context.Context, api *apiClient, bs botSettings,
 	} else {
 		if searchType == "title" && titleBookCount(results) == 1 {
 			if uid := singleTitleUID(results); uid != "" {
+				_ = api.deleteMessage(chatID, loadingID)
 				b.downloadBook(ctx, api, bs, chatID, uid)
 				return
 			}

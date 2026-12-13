@@ -316,7 +316,20 @@ func (c *apiClient) sendPhoto(chatID int64, caption string, html bool, contentTy
 	if html {
 		fields["parse_mode"] = "HTML"
 	}
-	return c.postFile("sendPhoto", fields, "photo", "cover.jpg", contentType, data, nil)
+	return c.postFile("sendPhoto", fields, "photo", photoFileName(contentType), contentType, data, nil)
+}
+
+func photoFileName(contentType string) string {
+	switch contentType {
+	case "image/png":
+		return "cover.png"
+	case "image/webp":
+		return "cover.webp"
+	case "image/gif":
+		return "cover.gif"
+	default:
+		return "cover.jpg"
+	}
 }
 
 func truncateCaption(caption string) string {

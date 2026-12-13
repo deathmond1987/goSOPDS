@@ -104,7 +104,10 @@ func botFileName(author, title, fallback, ext string) string {
 		fileName = makeValidFileNameOrEmpty(at1)
 	}
 	if fileName == "" {
-		fileName = fallback
+		fileName = makeValidFileNameOrEmpty(fallback)
+	}
+	if fileName == "" {
+		fileName = "book"
 	}
 	if r := []rune(fileName); len(r) > fileNameLimit {
 		fileName = string(r[:fileNameLimit]) + "_"
