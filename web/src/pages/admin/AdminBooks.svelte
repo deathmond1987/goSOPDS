@@ -11,6 +11,8 @@
   let busy = $state(false)
   let edit = $state(null)
   let token = 0
+  let controller = null
+  let searchTimer = null
 
   async function load() {
     return fetchPage(searchtype, searchterms, page)
@@ -18,8 +20,10 @@
 
   async function fetchPage(st, sr, p) {
     const t = ++token
+    if (controller) controller.abort()
+    controller = new AbortController()
     try {
-      const d = await api.adminBooks({ searchtype: st, searchterms: sr, page: p, limit: 50 })
+      const d = await api.adminBooks({ searchtype: st, searchterms: sr, page: p, limit: 50 }, controller.signal)
       if (t === token) {
         data = d
         error = ''
@@ -29,23 +33,34 @@
     }
   }
 
+  function cancelPendingSearch() {
+    if (searchTimer) {
+      clearTimeout(searchTimer)
+      searchTimer = null
+    }
+  }
+
   $effect(() => {
     const st = searchtype
     const sr = searchterms
     page = 1
-    fetchPage(st, sr, 1)
+    searchTimer = setTimeout(() => fetchPage(st, sr, 1), 300)
+    return () => clearTimeout(searchTimer)
   })
 
   function submit() {
+    cancelPendingSearch()
     fetchPage(searchtype, searchterms, page)
   }
 
   function back() {
+    cancelPendingSearch()
     page = Math.max(1, page - 1)
     fetchPage(searchtype, searchterms, page)
   }
 
   function forward() {
+    cancelPendingSearch()
     page = page + 1
     fetchPage(searchtype, searchterms, page)
   }

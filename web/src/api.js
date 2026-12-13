@@ -1,6 +1,6 @@
-async function getJSON(path, params) {
+async function getJSON(path, params, signal) {
   const url = params ? `${path}?${new URLSearchParams(params)}` : path;
-  const res = await fetch(url);
+  const res = await fetch(url, { signal });
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     try {
@@ -56,7 +56,7 @@ export const api = {
   adminBooktrackerCheck: () => sendJSON("POST", "/api/admin/booktracker/check", {}),
   adminBooktrackerApply: () => sendJSON("POST", "/api/admin/booktracker/apply", {}),
   adminTelegramTest: () => sendJSON("POST", "/api/admin/telegram/test", {}),
-  adminBooks: (p) => getJSON("/api/admin/books", p),
+  adminBooks: (p, signal) => getJSON("/api/admin/books", p, signal),
   adminBook: (uid) => getJSON(`/api/admin/book/${uid}`),
   adminSaveBook: (uid, data) => sendJSON("PUT", `/api/admin/book/${uid}`, data),
   adminDeleteBook: (uid) => sendJSON("DELETE", `/api/admin/book/${uid}`),

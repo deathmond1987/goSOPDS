@@ -92,6 +92,21 @@ test('некорректное значение настройки показы�
   await expect(page.getByText(/Ошибка:/)).toBeVisible()
 })
 
+test('поиск книг в админке: debounce — один запрос на серию нажатий', async ({ page }) => {
+  await login(page)
+  let reqs = 0
+  page.on('request', (r) => {
+    if (r.url().includes('/api/admin/books?')) reqs++
+  })
+  await page.goto('/admin?tab=books')
+  await page.waitForTimeout(700)
+  expect(reqs).toBe(1)
+  const input = page.locator('form.search input[type="text"]')
+  await input.pressSequentially('аа', { delay: 40 })
+  await page.waitForTimeout(700)
+  expect(reqs).toBe(2)
+})
+
 test('вкладка книги: список и правка с отменой', async ({ page }) => {
   await login(page)
   await page.goto('/admin?tab=books')
