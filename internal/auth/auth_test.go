@@ -1,11 +1,17 @@
 package auth
 
 import (
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -218,6 +224,59 @@ func TestPurgeSessions(t *testing.T) {
 	}
 	if _, ok := SessionUser(st, tok); !ok {
 		t.Fatal("session rejected after purge")
+	}
+}
+
+func TestPasswordHashIterations(t *testing.T) {
+	h, err := HashPassword("secret1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(h, "$")
+	if len(parts) != 5 {
+		t.Fatalf("hash format: %q", h)
+	}
+	iter, err := strconv.Atoi(parts[2])
+	if err != nil || iter != pbkdf2Iter {
+		t.Fatalf("iter = %q, want %d", parts[2], pbkdf2Iter)
+	}
+	if pbkdf2Iter < 600000 {
+		t.Fatalf("pbkdf2Iter = %d, want >= 600000 (OWASP 2024+)", pbkdf2Iter)
+	}
+}
+
+func TestVerifyPasswordRejectsHugeIter(t *testing.T) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		t.Fatal(err)
+	}
+	h := fmt.Sprintf("pbkdf2$sha256$%d$%s$%s", maxPBKDF2Iter+1,
+		base64.StdEncoding.EncodeToString(salt),
+		base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	start := time.Now()
+	if VerifyPassword(h, "secret1") {
+		t.Fatal("hash with huge iter accepted")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("verification with huge iter took %v — DoS vector", elapsed)
+	}
+}
+
+func TestVerifyPasswordLegacyIter(t *testing.T) {
+	pw := "secret1"
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		t.Fatal(err)
+	}
+	key, err := pbkdf2.Key(sha256.New, pw, salt, 64000, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := fmt.Sprintf("pbkdf2$sha256$64000$%s$%s",
+		base64.StdEncoding.EncodeToString(salt),
+		base64.StdEncoding.EncodeToString(key))
+	if !VerifyPassword(legacy, pw) {
+		t.Fatal("legacy 64k-iter hash rejected")
 	}
 }
 

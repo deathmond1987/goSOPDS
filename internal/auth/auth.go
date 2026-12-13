@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	pbkdf2Iter = 64000
-	CookieName = "sopds_session"
-	SessionTTL = 14 * 24 * time.Hour
+	pbkdf2Iter    = 600000
+	maxPBKDF2Iter = 5000000
+	CookieName    = "sopds_session"
+	SessionTTL    = 14 * 24 * time.Hour
 )
 
 type StoredUser struct {
@@ -65,7 +66,7 @@ func VerifyPassword(hash, pw string) bool {
 		return false
 	}
 	iter, err := strconv.Atoi(parts[2])
-	if err != nil || iter <= 0 {
+	if err != nil || iter <= 0 || iter > maxPBKDF2Iter {
 		return false
 	}
 	salt, err := base64.StdEncoding.DecodeString(parts[3])
