@@ -1,6 +1,7 @@
 package search
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -279,7 +280,7 @@ func countMetaKeys(b *bolt.Bucket) int {
 	n := 0
 	c := b.Cursor()
 	for k, v := c.First(); k != nil; k, v = c.Next() {
-		if len(v) == 8 {
+		if len(v) == 8 && bytes.HasSuffix(k, []byte("\x00")) {
 			n++
 		}
 	}

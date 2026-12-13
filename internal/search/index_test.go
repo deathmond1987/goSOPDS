@@ -178,3 +178,34 @@ func TestDeleteUIDIdempotentAndMissing(t *testing.T) {
 		t.Errorf("list = %v, want [1 3]", got)
 	}
 }
+
+func TestReindexStatsCountMetaOnly(t *testing.T) {
+	st := newTestStore(t)
+	title := "Абвгджд"
+	err := st.Update(func(tx *bolt.Tx) error {
+		b := store.Book{UID: 1, Title: title, Docdate: "2020-01-01", Avail: 2}
+		return store.PutBook(tx, b)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stats ReindexStats
+	err = st.Update(func(tx *bolt.Tx) error {
+		var err error
+		stats, err = Reindex(tx)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTokens := len(Trigrams(SearchTitle(title)))
+	if wantTokens == 0 {
+		t.Fatal("test title produces no trigrams")
+	}
+	if stats.Tokens != wantTokens {
+		t.Errorf("Tokens = %d, want %d (distinct trigram meta keys)", stats.Tokens, wantTokens)
+	}
+	if stats.Facets != 3 {
+		t.Errorf("Facets = %d, want 3 (prefixes l=1..3)", stats.Facets)
+	}
+}
