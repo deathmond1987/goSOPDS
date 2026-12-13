@@ -3,12 +3,18 @@ package bot
 import (
 	"crypto/md5"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+
+	"gosopds/internal/store"
 )
 
 const (
@@ -16,6 +22,10 @@ const (
 	lineAnnotationLimit = 200
 	defaultSeriesPage   = 10
 	hashCacheLimit      = 512
+	hashTTL             = 30 * 24 * time.Hour
+	hashSweepEvery      = 10 * time.Minute
+	queryHashPrefix     = "q:"
+	seriesHashPrefix    = "s:"
 )
 
 var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
@@ -67,9 +77,14 @@ type formatter struct {
 	maxAnnotation   int
 	seriesHashCache map[string]string
 	queryHashCache  map[string]string
+	st              *store.Store
+	now             func() time.Time
+	ttl             time.Duration
+	sweepEvery      time.Duration
+	lastSweep       time.Time
 }
 
-func newFormatter(booksPerPage, maxAnnotation int) *formatter {
+func newFormatter(booksPerPage, maxAnnotation int, st *store.Store) *formatter {
 	if booksPerPage <= 0 {
 		booksPerPage = defaultSeriesPage
 	}
@@ -81,6 +96,10 @@ func newFormatter(booksPerPage, maxAnnotation int) *formatter {
 		maxAnnotation:   maxAnnotation,
 		seriesHashCache: map[string]string{},
 		queryHashCache:  map[string]string{},
+		st:              st,
+		now:             time.Now,
+		ttl:             hashTTL,
+		sweepEvery:      hashSweepEvery,
 	}
 }
 
@@ -94,6 +113,7 @@ func (f *formatter) putQueryHash(hash, query string) {
 		f.queryHashCache = map[string]string{}
 	}
 	f.queryHashCache[hash] = query
+	f.putHash(queryHashPrefix, hash, query)
 }
 
 func (f *formatter) putSeriesHash(hash, name string) {
@@ -101,10 +121,105 @@ func (f *formatter) putSeriesHash(hash, name string) {
 		f.seriesHashCache = map[string]string{}
 	}
 	f.seriesHashCache[hash] = name
+	f.putHash(seriesHashPrefix, hash, name)
 }
 
 func (f *formatter) seriesNameByHash(hash string) string {
-	return f.seriesHashCache[hash]
+	if name := f.seriesHashCache[hash]; name != "" {
+		return name
+	}
+	return f.getHash(seriesHashPrefix, hash)
+}
+
+type hashEntry struct {
+	Ts  int64  `json:"ts"`
+	Val string `json:"val"`
+}
+
+func (f *formatter) putHash(prefix, hash, val string) {
+	if f.st == nil {
+		return
+	}
+	e, err := json.Marshal(hashEntry{Ts: f.now().Unix(), Val: val})
+	if err != nil {
+		return
+	}
+	_ = f.st.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("tgstate"))
+		if b == nil {
+			return nil
+		}
+		if err := b.Put([]byte(prefix+hash), e); err != nil {
+			return err
+		}
+		return f.sweepExpired(tx, b)
+	})
+}
+
+func (f *formatter) getHash(prefix, hash string) string {
+	if f.st == nil {
+		return ""
+	}
+	var out string
+	_ = f.st.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("tgstate"))
+		if b == nil {
+			return nil
+		}
+		raw := b.Get([]byte(prefix + hash))
+		if raw == nil {
+			return nil
+		}
+		var e hashEntry
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return nil
+		}
+		if f.now().Unix()-e.Ts > int64(f.ttl.Seconds()) {
+			return nil
+		}
+		out = e.Val
+		return nil
+	})
+	return out
+}
+
+func (f *formatter) sweepDue() bool {
+	n := f.now()
+	if f.lastSweep.IsZero() || n.Sub(f.lastSweep) >= f.sweepEvery {
+		f.lastSweep = n
+		return true
+	}
+	return false
+}
+
+func (f *formatter) sweepExpired(tx *bolt.Tx, b *bolt.Bucket) error {
+	if !f.sweepDue() {
+		return nil
+	}
+	cutoff := f.now().Add(-f.ttl).Unix()
+	var dead [][]byte
+	for _, prefix := range []string{queryHashPrefix, seriesHashPrefix} {
+		_ = b.ForEach(func(k, v []byte) error {
+			if !strings.HasPrefix(string(k), prefix) {
+				return nil
+			}
+			var e hashEntry
+			if err := json.Unmarshal(v, &e); err != nil {
+				dead = append(dead, append([]byte(nil), k...))
+				return nil
+			}
+			if e.Ts < cutoff {
+				dead = append(dead, append([]byte(nil), k...))
+			}
+			return nil
+		})
+	}
+	for _, k := range dead {
+		if err := b.Delete(k); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (f *formatter) seriesHash(name string) string {
@@ -114,7 +229,10 @@ func (f *formatter) seriesHash(name string) string {
 }
 
 func (f *formatter) queryByHash(hash string) string {
-	return f.queryHashCache[hash]
+	if q := f.queryHashCache[hash]; q != "" {
+		return q
+	}
+	return f.getHash(queryHashPrefix, hash)
 }
 
 func escapeHTML(text string) string {

@@ -27,7 +27,7 @@ func pageTestBooks(count int) []bookInfo {
 }
 
 func TestSearchResultsClampOutOfRangePage(t *testing.T) {
-	f := newFormatter(4, 300)
+	f := newFormatter(4, 300, nil)
 	results := pageTestResults(6)
 
 	for _, page := range []int{-1, 0, 1, 3, 7, 999} {
@@ -45,7 +45,7 @@ func TestSearchResultsClampOutOfRangePage(t *testing.T) {
 }
 
 func TestSeriesBooksClampOutOfRangePage(t *testing.T) {
-	f := newFormatter(4, 300)
+	f := newFormatter(4, 300, nil)
 	books := pageTestBooks(3)
 
 	for _, page := range []int{-1, 1, 7, 999} {

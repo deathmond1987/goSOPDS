@@ -424,7 +424,7 @@ func TestGenerateSearchVariants(t *testing.T) {
 }
 
 func TestFormatBookLine(t *testing.T) {
-	f := newFormatter(10, 300)
+	f := newFormatter(10, 300, nil)
 	info := bookInfo{
 		UID:             string(store.UIDKey(1)),
 		Title:           "Мастер и Маргарита",
@@ -465,7 +465,7 @@ func TestFormatBookLine(t *testing.T) {
 }
 
 func TestFormatSearchResultsPagination(t *testing.T) {
-	f := newFormatter(4, 300)
+	f := newFormatter(4, 300, nil)
 	var results []searchResultItem
 	var data []bookInfo
 	for i := 1; i <= 6; i++ {
@@ -496,7 +496,7 @@ func TestFormatSearchResultsPagination(t *testing.T) {
 }
 
 func TestFormatSeriesBooksUsesConfiguredPageSize(t *testing.T) {
-	f := newFormatter(4, 300)
+	f := newFormatter(4, 300, nil)
 	var books []bookInfo
 	for i := 1; i <= 12; i++ {
 		books = append(books, bookInfo{UID: fmt.Sprintf("%020d", i), Title: fmt.Sprintf("Книга %02d", i), Serno: i})
@@ -518,7 +518,7 @@ func TestFormatSeriesBooksUsesConfiguredPageSize(t *testing.T) {
 	if strings.Count(last.Text, "📖 <b>") != 4 || last.HasMorePages {
 		t.Fatalf("last series page wrong:\n%s", last.Text)
 	}
-	if fallback := newFormatter(0, 300); fallback.booksPerPage != defaultSeriesPage {
+	if fallback := newFormatter(0, 300, nil); fallback.booksPerPage != defaultSeriesPage {
 		t.Fatalf("newFormatter fallback = %d, want %d", fallback.booksPerPage, defaultSeriesPage)
 	}
 }
@@ -899,7 +899,7 @@ func TestSeriesPaginationTextMatchesKeyboard(t *testing.T) {
 	st, cfg := seedStore(t, defaultBooks)
 	setSetting(t, st, "GOSOPDS_TELEBOT_BOOKSPERPAGE", "4")
 	bs := loadBotSettings(st, cfg).clampDefaults()
-	fm := newFormatter(bs.booksPerPage, bs.maxAnnotation)
+	fm := newFormatter(bs.booksPerPage, bs.maxAnnotation, nil)
 
 	for page := 0; page < 3; page++ {
 		res := fm.formatSeriesBooks(books, "S", page, nil)

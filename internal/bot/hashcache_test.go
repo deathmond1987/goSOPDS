@@ -6,7 +6,7 @@ import (
 )
 
 func TestHashCachesAreBounded(t *testing.T) {
-	f := newFormatter(defaultBooksPerPage, defaultMaxAnnotation)
+	f := newFormatter(defaultBooksPerPage, defaultMaxAnnotation, nil)
 	for i := 0; i < hashCacheLimit+10; i++ {
 		query := fmt.Sprintf("запрос %d", i)
 		f.putQueryHash(shortHash(query), query)

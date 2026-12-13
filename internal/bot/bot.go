@@ -47,7 +47,7 @@ func New(st *store.Store, cv *covers.Cache, cfg config.Config) *Bot {
 		cv:   cv,
 		cfg:  cfg,
 		perf: newPerfCounters(),
-		fm:   newFormatter(defaultBooksPerPage, defaultMaxAnnotation),
+		fm:   newFormatter(defaultBooksPerPage, defaultMaxAnnotation, st),
 	}
 }
 
