@@ -459,8 +459,8 @@ func TestFullServerAdminFlow(t *testing.T) {
 		} `json:"items"`
 	}
 	fs.decode(fs.getAs("/api/admin/settings", cookie), &list)
-	if len(list.Items) != 48 {
-		t.Fatalf("settings = %d, want 48", len(list.Items))
+	if len(list.Items) != 49 {
+		t.Fatalf("settings = %d, want 49", len(list.Items))
 	}
 	restart := 0
 	seen := map[string]bool{}

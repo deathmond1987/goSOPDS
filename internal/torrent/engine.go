@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -57,10 +58,12 @@ type torrentSettings struct {
 	prune       bool
 	dir         string
 	proxy       string
+
+	syncTimeout time.Duration
 }
 
 func loadTorrentSettings(st *store.Store) torrentSettings {
-	s := torrentSettings{prune: true}
+	s := torrentSettings{prune: true, syncTimeout: defaultSyncTimeout}
 	_ = st.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte(bucketNameSettings))
 		get := func(key string, dst *string) {
@@ -81,12 +84,24 @@ func loadTorrentSettings(st *store.Store) torrentSettings {
 				s.prune = rec.Value != "false"
 			}
 		}
+		timeout := ""
+		get("GOSOPDS_TORRENT_SYNC_TIMEOUT", &timeout)
+		if secs, err := strconv.Atoi(strings.TrimSpace(timeout)); err == nil && secs >= 0 {
+			s.syncTimeout = time.Duration(secs) * time.Second
+		}
 		return nil
 	})
 	return s
 }
 
 const bucketNameSettings = "settings"
+
+const (
+	defaultSyncTimeout = 30 * time.Minute
+	syncBackoffBase    = 30 * time.Second
+	syncBackoffCap     = 15 * time.Minute
+	progressWriteEvery = 5 * time.Second
+)
 
 type FetchRequest struct {
 	Magnet         string
@@ -113,6 +128,10 @@ type Engine struct {
 
 	mu       sync.Mutex
 	cancelFn context.CancelFunc
+	syncDone chan struct{}
+
+	syncErrors   int
+	backoffUntil time.Time
 }
 
 func NewEngine(st *store.Store, cfg config.Config, log *slog.Logger) *Engine {
@@ -148,6 +167,9 @@ func (e *Engine) tick(ctx context.Context) {
 	if s.magnet == "" && s.torrentPath == "" {
 		return
 	}
+	if e.backoffActive() {
+		return
+	}
 	e.mu.Lock()
 	running := e.cancelFn != nil
 	e.mu.Unlock()
@@ -157,6 +179,7 @@ func (e *Engine) tick(ctx context.Context) {
 	peek, err := e.peekMeta(s)
 	if err != nil {
 		e.saveState(stateDoc{Status: StatusError, Error: err.Error()})
+		e.noteSyncError()
 		e.log.Error("torrent: meta parse failed", "error", err)
 		return
 	}
@@ -165,6 +188,9 @@ func (e *Engine) tick(ctx context.Context) {
 		return
 	}
 	if err := e.runSync(ctx, s, peek); err != nil {
+		if !errors.Is(err, context.Canceled) {
+			e.noteSyncError()
+		}
 		e.log.Error("torrent: sync failed", "error", err)
 	}
 }
@@ -188,6 +214,7 @@ func (e *Engine) peekMeta(s torrentSettings) (*TorrentInfo, error) {
 }
 
 func (e *Engine) SyncNow(ctx context.Context) error {
+	e.resetSyncErrors()
 	s := loadTorrentSettings(e.st)
 	peek, err := e.peekMeta(s)
 	if err != nil {
@@ -215,20 +242,64 @@ func (e *Engine) Resync(ctx context.Context) error {
 }
 
 func (e *Engine) waitSyncStopped(ctx context.Context) error {
-	for i := 0; i < 100; i++ {
-		e.mu.Lock()
-		running := e.cancelFn != nil
-		e.mu.Unlock()
-		if !running {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(50 * time.Millisecond):
-		}
+	e.mu.Lock()
+	syncDone := e.syncDone
+	e.mu.Unlock()
+	if syncDone == nil {
+		return nil
 	}
-	return nil
+	select {
+	case <-syncDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (e *Engine) backoffActive() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return time.Now().Before(e.backoffUntil)
+}
+
+func (e *Engine) noteSyncError() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.syncErrors++
+	delay := syncBackoffBase
+	for i := 1; i < e.syncErrors && delay < syncBackoffCap; i++ {
+		delay *= 2
+	}
+	if delay > syncBackoffCap {
+		delay = syncBackoffCap
+	}
+	e.backoffUntil = time.Now().Add(delay)
+}
+
+func (e *Engine) resetSyncErrors() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.syncErrors = 0
+	e.backoffUntil = time.Time{}
+}
+
+type progressGate struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+func (g *progressGate) allow(every time.Duration) bool {
+	return g.allowAt(time.Now(), every)
+}
+
+func (g *progressGate) allowAt(now time.Time, every time.Duration) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if now.Sub(g.last) < every {
+		return false
+	}
+	g.last = now
+	return true
 }
 
 func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentInfo) error {
@@ -237,13 +308,25 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 		e.mu.Unlock()
 		return fmt.Errorf("torrent sync already running")
 	}
-	cctx, cancel := context.WithCancel(ctx)
+	base, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cctx := base
+	if s.syncTimeout > 0 {
+		var tcancel context.CancelFunc
+		cctx, tcancel = context.WithTimeout(base, s.syncTimeout)
+		defer tcancel()
+	}
+	stopped := make(chan struct{})
 	e.cancelFn = cancel
+	e.syncDone = stopped
+	var verifyGate, downloadGate progressGate
 	e.mu.Unlock()
 	defer func() {
 		e.mu.Lock()
 		e.cancelFn = nil
+		e.syncDone = nil
 		e.mu.Unlock()
+		close(stopped)
 	}()
 
 	staging := e.StagingDir(s)
@@ -256,10 +339,16 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 		Proxy:       s.proxy,
 		Cache:       e.cache,
 		VerifyProgress: func(done, total int64) {
+			if !verifyGate.allow(progressWriteEvery) {
+				return
+			}
 			e.saveState(stateDoc{Status: StatusVerifying, InfoHash: peek.InfoHash, Name: peek.Name,
 				Downloaded: done, Total: total})
 		},
 		Progress: func(downloaded, total int64, peers int) {
+			if !downloadGate.allow(progressWriteEvery) {
+				return
+			}
 			e.saveState(stateDoc{Status: StatusFetching, InfoHash: peek.InfoHash, Name: peek.Name,
 				Downloaded: downloaded, Total: total, Peers: peers})
 		},
