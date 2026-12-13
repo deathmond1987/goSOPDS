@@ -238,6 +238,27 @@ func TestAdminSettingsOverride(t *testing.T) {
 	}
 }
 
+func TestParseBoolSettingLenient(t *testing.T) {
+	if !parseBoolSetting("GOSOPDS_TEST", "yes", false) {
+		t.Error("yes must be true")
+	}
+	if parseBoolSetting("GOSOPDS_TEST", "no", true) {
+		t.Error("no must be false")
+	}
+	if !parseBoolSetting("GOSOPDS_TEST", " ON ", false) {
+		t.Error("on must be true")
+	}
+	if parseBoolSetting("GOSOPDS_TEST", "Off", true) {
+		t.Error("off must be false")
+	}
+	if !parseBoolSetting("GOSOPDS_TEST", "garbage", true) {
+		t.Error("garbage must keep default true")
+	}
+	if parseBoolSetting("GOSOPDS_TEST", "1x", false) {
+		t.Error("garbage must keep default false")
+	}
+}
+
 func TestSeedConverterSettings(t *testing.T) {
 	st, _ := seedStore(t)
 	SeedConverterSettings(st)

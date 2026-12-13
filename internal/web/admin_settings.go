@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -148,12 +149,15 @@ func (s *Server) adminSettingsReset(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "key": key})
 }
 
-func parseBoolSetting(v string, def bool) bool {
-	b, err := strconv.ParseBool(strings.ToLower(strings.TrimSpace(v)))
-	if err != nil {
-		return def
+func parseBoolSetting(key, v string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
 	}
-	return b
+	slog.Warn("web: invalid boolean setting value, keeping current", "key", key, "value", v)
+	return def
 }
 
 func parseIntSetting(v string) (int, bool) {
@@ -206,13 +210,13 @@ func ApplyConfigOverrides(cfg *config.Config, st *store.Store) {
 			case "GOSOPDS_BOOK_EXTENSIONS":
 				cfg.BookExtensions = v
 			case "GOSOPDS_INPX_ENABLE":
-				cfg.InpxEnable = parseBoolSetting(v, cfg.InpxEnable)
+				cfg.InpxEnable = parseBoolSetting(d.Key, v, cfg.InpxEnable)
 			case "GOSOPDS_INPX_SKIP_UNCHANGED":
-				cfg.InpxSkip = parseBoolSetting(v, cfg.InpxSkip)
+				cfg.InpxSkip = parseBoolSetting(d.Key, v, cfg.InpxSkip)
 			case "GOSOPDS_INPX_TEST_ZIP":
-				cfg.InpxTestZip = parseBoolSetting(v, cfg.InpxTestZip)
+				cfg.InpxTestZip = parseBoolSetting(d.Key, v, cfg.InpxTestZip)
 			case "GOSOPDS_INPX_TEST_FILES":
-				cfg.InpxTestFiles = parseBoolSetting(v, cfg.InpxTestFiles)
+				cfg.InpxTestFiles = parseBoolSetting(d.Key, v, cfg.InpxTestFiles)
 			case "GOSOPDS_COVER_CACHE_MB":
 				if n, ok := parseIntSetting(v); ok && n > 0 {
 					cfg.CoverCacheMB = n
@@ -242,9 +246,9 @@ func ApplyConfigOverrides(cfg *config.Config, st *store.Store) {
 			case "GOSOPDS_SCAN_SHED_DOW":
 				cfg.ScanShedDow = v
 			case "GOSOPDS_SCAN_START_DIRECTLY":
-				cfg.ScanStartDirectly = parseBoolSetting(v, cfg.ScanStartDirectly)
+				cfg.ScanStartDirectly = parseBoolSetting(d.Key, v, cfg.ScanStartDirectly)
 			case "GOSOPDS_SCAN_WATCH":
-				cfg.ScanWatch = parseBoolSetting(v, cfg.ScanWatch)
+				cfg.ScanWatch = parseBoolSetting(d.Key, v, cfg.ScanWatch)
 			case "GOSOPDS_SCAN_WATCH_INTERVAL":
 				if n, ok := parseIntSetting(v); ok && n >= 5 {
 					cfg.ScanWatchInterval = time.Duration(n) * time.Second

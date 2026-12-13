@@ -1,10 +1,12 @@
 package config
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -57,47 +59,53 @@ func (c Config) CacheDir() string {
 }
 
 func Load() Config {
-	workers, _ := strconv.Atoi(envOr("GOSOPDS_SCAN_WORKERS", "0"))
+	workers := envInt("GOSOPDS_SCAN_WORKERS", 0)
 	if workers <= 0 {
 		workers = runtime.NumCPU()
 	}
-	conc, _ := strconv.Atoi(envOr("GOSOPDS_COVER_EXTRACT_CONCURRENCY", "3"))
+	conc := envInt("GOSOPDS_COVER_EXTRACT_CONCURRENCY", 3)
 	if conc <= 0 {
 		conc = 3
 	}
-	cacheMB, _ := strconv.Atoi(envOr("GOSOPDS_COVER_CACHE_MB", "512"))
+	cacheMB := envInt("GOSOPDS_COVER_CACHE_MB", 512)
 	if cacheMB <= 0 {
 		cacheMB = 512
 	}
-	thumb, _ := strconv.Atoi(envOr("GOSOPDS_COVER_THUMB_SIZE", "300"))
+	thumb := envInt("GOSOPDS_COVER_THUMB_SIZE", 300)
 	if thumb < 50 || thumb > 4000 {
 		thumb = 300
 	}
-	quality, _ := strconv.Atoi(envOr("GOSOPDS_COVER_QUALITY", "75"))
+	quality := envInt("GOSOPDS_COVER_QUALITY", 75)
 	if quality < 1 || quality > 100 {
 		quality = 75
 	}
 	scanLogEvery, err := time.ParseDuration(envOr("GOSOPDS_SCAN_LOG_EVERY", "5s"))
 	if err != nil || scanLogEvery <= 0 {
+		if err != nil {
+			slog.Warn("config: invalid duration env value, using default", "key", "GOSOPDS_SCAN_LOG_EVERY", "value", os.Getenv("GOSOPDS_SCAN_LOG_EVERY"))
+		}
 		scanLogEvery = 5 * time.Second
 	}
 	watchEvery, err := time.ParseDuration(envOr("GOSOPDS_SCAN_WATCH_INTERVAL", "60s"))
 	if err != nil || watchEvery < 5*time.Second {
+		if err != nil {
+			slog.Warn("config: invalid duration env value, using default", "key", "GOSOPDS_SCAN_WATCH_INTERVAL", "value", os.Getenv("GOSOPDS_SCAN_WATCH_INTERVAL"))
+		}
 		watchEvery = 60 * time.Second
 	}
-	maxResults, _ := strconv.Atoi(envOr("GOSOPDS_TELEBOT_MAXSEARCHRESULTS", "10"))
+	maxResults := envInt("GOSOPDS_TELEBOT_MAXSEARCHRESULTS", 10)
 	if maxResults <= 0 {
 		maxResults = 10
 	}
-	booksPerPage, _ := strconv.Atoi(envOr("GOSOPDS_TELEBOT_BOOKSPERPAGE", "10"))
+	booksPerPage := envInt("GOSOPDS_TELEBOT_BOOKSPERPAGE", 10)
 	if booksPerPage <= 0 {
 		booksPerPage = 10
 	}
-	maxFileSize, _ := strconv.ParseInt(envOr("GOSOPDS_TELEBOT_MAXFILESIZE", "52428800"), 10, 64)
+	maxFileSize := envInt64("GOSOPDS_TELEBOT_MAXFILESIZE", 52428800)
 	if maxFileSize <= 0 {
 		maxFileSize = 52428800
 	}
-	maxAnnot, _ := strconv.Atoi(envOr("GOSOPDS_TELEBOT_MAXANNOTATIONLENGTH", "300"))
+	maxAnnot := envInt("GOSOPDS_TELEBOT_MAXANNOTATIONLENGTH", 300)
 	if maxAnnot <= 0 {
 		maxAnnot = 300
 	}
@@ -154,9 +162,38 @@ func envBool(key string, def bool) bool {
 	if v == "" {
 		return def
 	}
-	b, err := strconv.ParseBool(v)
-	if err != nil {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	}
+	slog.Warn("config: invalid boolean env value, using default", "key", key, "value", v, "default", def)
+	return def
+}
+
+func envInt(key string, def int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
 		return def
 	}
-	return b
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		slog.Warn("config: invalid integer env value, using default", "key", key, "value", v, "default", def)
+		return def
+	}
+	return n
+}
+
+func envInt64(key string, def int64) int64 {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		slog.Warn("config: invalid integer env value, using default", "key", key, "value", v, "default", def)
+		return def
+	}
+	return n
 }

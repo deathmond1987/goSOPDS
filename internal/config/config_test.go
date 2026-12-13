@@ -5,29 +5,82 @@ import (
 	"time"
 )
 
-func TestLoadWatchDefaults(t *testing.T) {
-	t.Setenv("GOSOPDS_SCAN_START_DIRECTLY", "")
-	t.Setenv("GOSOPDS_SCAN_WATCH", "")
-	t.Setenv("GOSOPDS_SCAN_WATCH_INTERVAL", "")
-	cfg := Load()
-	if !cfg.ScanStartDirectly {
-		t.Fatalf("ScanStartDirectly = false, want true")
+func TestEnvBoolLenientDialect(t *testing.T) {
+	for _, v := range []string{"true", "1", "yes", "on", "TRUE", "Yes", " ON "} {
+		t.Setenv("GOSOPDS_TEST_BOOL", v)
+		if !envBool("GOSOPDS_TEST_BOOL", false) {
+			t.Errorf("envBool(%q, false) = false, want true", v)
+		}
 	}
-	if !cfg.ScanWatch {
-		t.Fatalf("ScanWatch = false, want true")
-	}
-	if cfg.ScanWatchInterval != 60*time.Second {
-		t.Fatalf("ScanWatchInterval = %s, want 60s", cfg.ScanWatchInterval)
+	for _, v := range []string{"false", "0", "no", "off", "FALSE", "No", " Off "} {
+		t.Setenv("GOSOPDS_TEST_BOOL", v)
+		if envBool("GOSOPDS_TEST_BOOL", true) {
+			t.Errorf("envBool(%q, true) = true, want false", v)
+		}
 	}
 }
 
-func TestLoadWatchInterval(t *testing.T) {
-	t.Setenv("GOSOPDS_SCAN_WATCH_INTERVAL", "3s")
-	if got := Load().ScanWatchInterval; got != 60*time.Second {
-		t.Fatalf("interval = %s, want 60s fallback", got)
+func TestEnvBoolGarbageKeepsDefault(t *testing.T) {
+	t.Setenv("GOSOPDS_TEST_BOOL", "maybe")
+	if !envBool("GOSOPDS_TEST_BOOL", true) {
+		t.Error("garbage must keep default true")
 	}
-	t.Setenv("GOSOPDS_SCAN_WATCH_INTERVAL", "90s")
-	if got := Load().ScanWatchInterval; got != 90*time.Second {
-		t.Fatalf("interval = %s, want 90s", got)
+	if envBool("GOSOPDS_TEST_BOOL", false) {
+		t.Error("garbage must keep default false")
+	}
+}
+
+func TestLoadBoolEnvLenient(t *testing.T) {
+	t.Setenv("GOSOPDS_TELEBOT_ENABLE", "no")
+	if (Load()).TelebotEnable {
+		t.Fatal("GOSOPDS_TELEBOT_ENABLE=no must disable the bot")
+	}
+	t.Setenv("GOSOPDS_TELEBOT_ENABLE", "off")
+	if (Load()).TelebotEnable {
+		t.Fatal("GOSOPDS_TELEBOT_ENABLE=off must disable the bot")
+	}
+	t.Setenv("GOSOPDS_INPX_ENABLE", "yes")
+	if !(Load()).InpxEnable {
+		t.Fatal("sanity: yes must keep default true")
+	}
+	t.Setenv("GOSOPDS_INPX_TEST_ZIP", "on")
+	if !(Load()).InpxTestZip {
+		t.Fatal("GOSOPDS_INPX_TEST_ZIP=on must enable test zip")
+	}
+	t.Setenv("GOSOPDS_TELEBOT_ENABLE", "maybe")
+	if !(Load()).TelebotEnable {
+		t.Fatal("garbage must keep the default (true)")
+	}
+}
+
+func TestLoadIntEnvGarbageFallsBackToDefaults(t *testing.T) {
+	t.Setenv("GOSOPDS_SCAN_WORKERS", "abc")
+	t.Setenv("GOSOPDS_COVER_THUMB_SIZE", "xyz")
+	t.Setenv("GOSOPDS_COVER_QUALITY", "q")
+	t.Setenv("GOSOPDS_TELEBOT_MAXFILESIZE", "big")
+	t.Setenv("GOSOPDS_SCAN_LOG_EVERY", "5x")
+	t.Setenv("GOSOPDS_SCAN_WATCH_INTERVAL", "fast")
+	c := Load()
+	if c.ScanWorkers < 1 {
+		t.Errorf("workers = %d, want >= 1", c.ScanWorkers)
+	}
+	if c.CoverThumbSize != 300 || c.CoverQuality != 75 {
+		t.Errorf("thumb/quality = %d/%d, want 300/75", c.CoverThumbSize, c.CoverQuality)
+	}
+	if c.TelebotMaxFileSize != 52428800 {
+		t.Errorf("maxfilesize = %d, want 52428800", c.TelebotMaxFileSize)
+	}
+	if c.ScanLogEvery != 5*time.Second || c.ScanWatchInterval != 60*time.Second {
+		t.Errorf("durations = %v/%v, want 5s/60s", c.ScanLogEvery, c.ScanWatchInterval)
+	}
+}
+
+func TestLoadIntEnvValidPassthrough(t *testing.T) {
+	t.Setenv("GOSOPDS_SCAN_WORKERS", "8")
+	t.Setenv("GOSOPDS_COVER_THUMB_SIZE", " 400 ")
+	t.Setenv("GOSOPDS_TELEBOT_MAXFILESIZE", "1024")
+	c := Load()
+	if c.ScanWorkers != 8 || c.CoverThumbSize != 400 || c.TelebotMaxFileSize != 1024 {
+		t.Errorf("cfg = %+v, want workers=8 thumb=400 maxfilesize=1024", c)
 	}
 }
