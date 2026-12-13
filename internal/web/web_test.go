@@ -415,7 +415,7 @@ func TestPeople(t *testing.T) {
 			tolstoy = &ar.Items[i]
 		}
 	}
-	if tolstoy == nil || tolstoy.BookCount != 3 || tolstoy.LangCode != 1 {
+	if tolstoy == nil || tolstoy.BookCount != 2 || tolstoy.LangCode != 1 {
 		t.Fatalf("tolstoy: %+v", tolstoy)
 	}
 	decode(t, doGet(t, srv, "/api/authors?searchtype=m&searchterms=толстой"), &ar)

@@ -94,7 +94,7 @@ func (s *Server) peopleHandler(w http.ResponseWriter, r *http.Request, bucket, m
 			if qUp != "" && !search.MatchKind(kind, st, qUp) {
 				continue
 			}
-			hits = append(hits, hit{name: name, lang: lang, st: st, cnt: m2mCount(tx, m2mb, name)})
+			hits = append(hits, hit{name: name, lang: lang, st: st, cnt: search.CountLive(tx, m2mb, name)})
 		}
 		return nil
 	})

@@ -481,7 +481,7 @@ func TestAuthorsFacetAndSearch(t *testing.T) {
 	if e.ID != "a:Толстой Л" || e.Title != "Толстой Л" {
 		t.Fatalf("author entry = %+v", e)
 	}
-	if !strings.Contains(e.Content, "Books count: 2") {
+	if !strings.Contains(e.Content, "Books count: 1") {
 		t.Fatalf("author count = %q", e.Content)
 	}
 	if e.Link[0].Href != "/opds/v2/search/books/a/%D0%A2%D0%BE%D0%BB%D1%81%D1%82%D0%BE%D0%B9+%D0%9B/" &&
@@ -1009,5 +1009,26 @@ func TestSearchSeriesFeedIDPrefix(t *testing.T) {
 	}
 	if af.Entry[0].ID != "a:Космос" {
 		t.Fatalf("author entry ID = %q, want a:Космос", af.Entry[0].ID)
+	}
+}
+
+func TestGenresSectionsSkipDeletedOnly(t *testing.T) {
+	st, srv := seedStore(t)
+	err := st.Update(func(tx *bolt.Tx) error {
+		raw, _ := json.Marshal(store.GenreRec{Genre: "trash", Section: "Мусор", Subsection: "trash"})
+		if err := tx.Bucket([]byte("genres")).Put([]byte("trash"), raw); err != nil {
+			return err
+		}
+		uidKey := string(store.UIDKey(4))
+		return tx.Bucket([]byte("genre_books")).Put([]byte("trash\x00"+uidKey), []byte{})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := mustFeed(t, doGet(t, srv, "/opds/v2/genres/"))
+	for _, e := range f.Entry {
+		if e.Title == "Мусор" {
+			t.Fatalf("deleted-only genre section must not appear: %+v", e)
+		}
 	}
 }

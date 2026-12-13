@@ -516,6 +516,22 @@ func m2mBooks(tx *bolt.Tx, bucket string, key string) ([]store.Book, error) {
 	return out, nil
 }
 
+func CountLive(tx *bolt.Tx, bucket, name string) int {
+	prefix := []byte(name + "\x00")
+	n := 0
+	c := tx.Bucket([]byte(bucket)).Cursor()
+	for k, _ := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, _ = c.Next() {
+		uid, err := strconv.ParseUint(string(k[len(prefix):]), 10, 64)
+		if err != nil {
+			continue
+		}
+		if b, ok := store.GetBook(tx, uid); ok && b.Avail != 0 {
+			n++
+		}
+	}
+	return n
+}
+
 func SearchBooksByAuthor(tx *bolt.Tx, name string) ([]store.Book, error) {
 	trimmed := strings.TrimSpace(name)
 	books, err := m2mBooks(tx, "author_books", trimmed)

@@ -7,6 +7,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"gosopds/internal/search"
 	"gosopds/internal/store"
 )
 
@@ -44,7 +45,7 @@ func (s *Server) handleGenres(w http.ResponseWriter, r *http.Request) {
 			if rec.Genre == "" {
 				rec.Genre = slug
 			}
-			rows = append(rows, genreRow{slug: slug, rec: rec, cnt: m2mCount(tx, "genre_books", slug)})
+			rows = append(rows, genreRow{slug: slug, rec: rec, cnt: search.CountLive(tx, "genre_books", slug)})
 		}
 		return nil
 	})

@@ -76,16 +76,6 @@ func genreSubsection(tx *bolt.Tx, slug string) string {
 	return slug
 }
 
-func m2mCount(tx *bolt.Tx, bucket, key string) int {
-	prefix := []byte(key + "\x00")
-	n := 0
-	c := tx.Bucket([]byte(bucket)).Cursor()
-	for k, _ := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, _ = c.Next() {
-		n++
-	}
-	return n
-}
-
 func rfc3339(s string) string {
 	if s == "" {
 		return ""
@@ -586,7 +576,7 @@ func (s *Server) searchAuthorsFeed(w http.ResponseWriter, r *http.Request, typ, 
 	if first < last {
 		s.st.View(func(tx *bolt.Tx) error {
 			for _, h := range hits[first:last] {
-				count := m2mCount(tx, "author_books", h.name)
+				count := search.CountLive(tx, "author_books", h.name)
 				link := "/opds/v2/search/books/a/" + escSeg(h.name) + "/"
 				e := navEntry("a:"+h.name, h.name, link, fmt.Sprintf(strBooksCount, count), "text")
 				e.Updated = now
@@ -684,7 +674,7 @@ func (s *Server) searchSeriesFeed(w http.ResponseWriter, r *http.Request, typ, t
 	if first < last {
 		s.st.View(func(tx *bolt.Tx) error {
 			for _, h := range hits[first:last] {
-				count := m2mCount(tx, "series_books", h.ser)
+				count := search.CountLive(tx, "series_books", h.ser)
 				link := "/opds/v2/search/books/s/" + escSeg(h.ser) + "/"
 				e := navEntry("s:"+h.ser, h.ser, link, fmt.Sprintf(strBooksCount, count), "text")
 				e.Updated = now
@@ -718,7 +708,7 @@ func (s *Server) genresSections(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(v, &rec) != nil {
 				continue
 			}
-			n := m2mCount(tx, "genre_books", string(k))
+			n := search.CountLive(tx, "genre_books", string(k))
 			if n > 0 {
 				counts[rec.Section] += n
 			}
@@ -760,7 +750,7 @@ func (s *Server) genresSubsections(w http.ResponseWriter, r *http.Request, secti
 			if rec.Section != section {
 				continue
 			}
-			n := m2mCount(tx, "genre_books", string(k))
+			n := search.CountLive(tx, "genre_books", string(k))
 			if n <= 0 {
 				continue
 			}
