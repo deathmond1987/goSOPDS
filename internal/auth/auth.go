@@ -269,6 +269,17 @@ func DeleteUserSessions(tx *bolt.Tx, username string) error {
 	})
 }
 
+func DeleteUserShelves(tx *bolt.Tx, username string) error {
+	b := tx.Bucket([]byte("shelves"))
+	prefix := username + "\x00"
+	return b.ForEach(func(k, v []byte) error {
+		if !strings.HasPrefix(string(k), prefix) {
+			return nil
+		}
+		return b.Delete(k)
+	})
+}
+
 func AuthEnabled(st *store.Store) bool {
 	v, ok := settingValue(st, "GOSOPDS_AUTH")
 	if !ok || v == "" {

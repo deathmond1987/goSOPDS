@@ -1031,3 +1031,104 @@ func TestStaticFavicon(t *testing.T) {
 		t.Fatalf("favicon body is not ICO: %x", body[:8])
 	}
 }
+
+func TestAdminLastAdminGuard(t *testing.T) {
+	st, srv := seedStore(t)
+	if _, err := auth.EnsureUser(st, "admin", "secret1", true); err != nil {
+		t.Fatal(err)
+	}
+	token, err := auth.CreateSession(st, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path, body, tok string) int {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: tok})
+		w := httptest.NewRecorder()
+		newMux(srv).ServeHTTP(w, req)
+		return w.Code
+	}
+	if code := do(http.MethodPut, "/api/admin/users/admin", `{"is_admin":false}`, token); code != http.StatusBadRequest {
+		t.Fatalf("demote last admin code = %d", code)
+	}
+	if code := do(http.MethodPut, "/api/admin/users/admin", `{"is_active":false}`, token); code != http.StatusBadRequest {
+		t.Fatalf("deactivate last admin code = %d", code)
+	}
+	if code := do(http.MethodDelete, "/api/admin/users/admin", "", token); code != http.StatusBadRequest {
+		t.Fatalf("delete last admin code = %d", code)
+	}
+	if _, err := auth.EnsureUser(st, "admin2", "secret2", true); err != nil {
+		t.Fatal(err)
+	}
+	token2, err := auth.CreateSession(st, "admin2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := do(http.MethodPut, "/api/admin/users/admin", `{"is_admin":false}`, token2); code != http.StatusOK {
+		t.Fatalf("demote with second admin code = %d", code)
+	}
+	if code := do(http.MethodPut, "/api/admin/users/admin2", `{"is_admin":false}`, token2); code != http.StatusBadRequest {
+		t.Fatalf("demote sole admin2 code = %d", code)
+	}
+	if code := do(http.MethodDelete, "/api/admin/users/admin", "", token2); code != http.StatusOK {
+		t.Fatalf("delete admin code = %d", code)
+	}
+	var exists bool
+	_ = st.View(func(tx *bolt.Tx) error {
+		_, exists = auth.GetStoredUser(tx, "admin")
+		return nil
+	})
+	if exists {
+		t.Fatal("admin still exists after delete")
+	}
+}
+
+func TestAdminDeleteCleansSessionsAndShelves(t *testing.T) {
+	st, srv := seedStore(t)
+	if _, err := auth.EnsureUser(st, "admin", "secret1", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.EnsureUser(st, "user1", "pass1", false); err != nil {
+		t.Fatal(err)
+	}
+	token, err := auth.CreateSession(st, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	userToken, err := auth.CreateSession(st, "user1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.AddToShelf(st, "user1", 1); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodDelete, "/api/admin/users/user1", nil)
+	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	w := httptest.NewRecorder()
+	newMux(srv).ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("delete code = %d, body: %s", w.Code, w.Body.String())
+	}
+	var userSessions int
+	_ = st.View(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte("sessions")).ForEach(func(k, v []byte) error {
+			var rec struct {
+				Username string `json:"username"`
+			}
+			if json.Unmarshal(v, &rec) == nil && rec.Username == "user1" {
+				userSessions++
+			}
+			return nil
+		})
+	})
+	if userSessions != 0 {
+		t.Fatalf("user1 sessions left: %d", userSessions)
+	}
+	if entries := auth.ShelfList(st, "user1"); len(entries) != 0 {
+		t.Fatalf("user1 shelves left: %+v", entries)
+	}
+	if _, ok := auth.SessionUser(st, userToken); ok {
+		t.Fatal("user1 session still valid")
+	}
+}

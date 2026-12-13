@@ -119,11 +119,16 @@ func (s *Server) handleAdminUsersItem(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "password too short")
 			return
 		}
-		var notFound bool
+		var notFound, lastAdmin bool
 		err := s.st.Update(func(tx *bolt.Tx) error {
 			u, ok := auth.GetStoredUser(tx, name)
 			if !ok {
 				notFound = true
+				return nil
+			}
+			demoting := (req.IsAdmin != nil && !*req.IsAdmin) || (req.IsActive != nil && !*req.IsActive)
+			if demoting && u.IsAdmin && u.IsActive && countOtherActiveAdmins(tx, name) == 0 {
+				lastAdmin = true
 				return nil
 			}
 			if req.Password != nil {
@@ -155,15 +160,30 @@ func (s *Server) handleAdminUsersItem(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "user not found")
 			return
 		}
+		if lastAdmin {
+			writeErr(w, http.StatusBadRequest, "cannot demote or deactivate the last admin")
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "username": name})
 	case http.MethodDelete:
-		var notFound bool
+		var notFound, lastAdmin bool
 		err := s.st.Update(func(tx *bolt.Tx) error {
-			if _, ok := auth.GetStoredUser(tx, name); !ok {
+			u, ok := auth.GetStoredUser(tx, name)
+			if !ok {
 				notFound = true
 				return nil
 			}
-			return tx.Bucket([]byte("users")).Delete([]byte(name))
+			if u.IsAdmin && u.IsActive && countOtherActiveAdmins(tx, name) == 0 {
+				lastAdmin = true
+				return nil
+			}
+			if err := tx.Bucket([]byte("users")).Delete([]byte(name)); err != nil {
+				return err
+			}
+			if err := auth.DeleteUserSessions(tx, name); err != nil {
+				return err
+			}
+			return auth.DeleteUserShelves(tx, name)
 		})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "store error")
@@ -173,8 +193,27 @@ func (s *Server) handleAdminUsersItem(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "user not found")
 			return
 		}
+		if lastAdmin {
+			writeErr(w, http.StatusBadRequest, "cannot delete the last admin")
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "username": name})
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+func countOtherActiveAdmins(tx *bolt.Tx, except string) int {
+	n := 0
+	_ = tx.Bucket([]byte("users")).ForEach(func(k, v []byte) error {
+		var u auth.StoredUser
+		if json.Unmarshal(v, &u) != nil {
+			return nil
+		}
+		if string(k) != except && u.IsAdmin && u.IsActive {
+			n++
+		}
+		return nil
+	})
+	return n
 }
