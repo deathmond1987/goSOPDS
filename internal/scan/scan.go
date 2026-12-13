@@ -863,7 +863,7 @@ func (s *Scanner) applyImport(tx *bolt.Tx, ib *importBatch, scanID int64, stats 
 }
 
 func (s *Scanner) applyItem(tx *bolt.Tx, entryRel string, item importItem, scanID int64, stats *Stats) error {
-	zipPath := entryRel + "/" + item.Folder
+	zipPath := path.Join(entryRel, item.Folder)
 	filename := item.Rec.Get(inpx.FieldFile) + "." + item.Rec.Get(inpx.FieldExt)
 	if err := store.EnsureCatalogPath(tx, zipPath, store.CatInp, 0, false); err != nil {
 		return err

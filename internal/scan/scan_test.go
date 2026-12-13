@@ -732,3 +732,72 @@ func TestScanCorruptEntryNoStampRetry(t *testing.T) {
 		t.Fatalf("skipped/processed = %d/%d, want 1/0", stats4.InpxSkipped.Load(), stats4.InpProcessed.Load())
 	}
 }
+
+func lineFolder(author, genre, title, series, serno, file, size, libid, del, ext, date, lang, folder string) string {
+	return line(author, genre, title, series, serno, file, size, libid, del, ext, date, lang) + sep + folder
+}
+
+// BUG-93: INPX с FOLDERS и пустым/«грязным» FOLDER больше не даёт
+// хвостовой слэш или «//» в каталоге книги — путь нормализуется.
+func TestScanInpxFolderPathsClean(t *testing.T) {
+	s, st, lib := newTestScanner(t)
+	inpxPath := filepath.Join(lib, "Books", "lib.inpx")
+	structure := "AUTHOR;GENRE;TITLE;SERIES;SERNO;FILE;SIZE;LIBID;DEL;EXT;DATE;LANG;FOLDER"
+	content := lineFolder("Pushkin,A", "Fantasy", "Пустая папка", "", "0", "empty", "1024", "", "0", "fb2", "2020-01-01", "ru", "") + "\n" +
+		lineFolder("Tolstoy,L", "classic", "Подпапка", "S", "1", "sub", "2048", "", "0", "fb2", "2021-01-01", "ru", "sub") + "\n" +
+		lineFolder("Lewis,C", "fantasy", "Хвостовой слэш", "S", "2", "trail", "512", "", "0", "epub", "1950-01-01", "en", "trail/") + "\n"
+	makeInpx(t, inpxPath, structure, map[string]string{"list.inp": content})
+
+	if _, err := s.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	entryRel := "Books/lib.inpx/list.inp"
+	for _, want := range []struct{ file, cat string }{
+		{"empty.fb2", entryRel},
+		{"sub.fb2", entryRel + "/sub"},
+		{"trail.epub", entryRel + "/trail"},
+	} {
+		b, ok := findBook(t, st, want.file)
+		if !ok {
+			t.Fatalf("book %s not imported", want.file)
+		}
+		if b.Catalog != want.cat {
+			t.Errorf("book %s Catalog = %q, want %q", want.file, b.Catalog, want.cat)
+		}
+		if b.Path != want.cat {
+			t.Errorf("book %s Path = %q, want %q", want.file, b.Path, want.cat)
+		}
+		if _, ok := catalogNode(t, st, want.cat); !ok {
+			t.Errorf("catalog node %q missing", want.cat)
+		}
+		// Книга должна быть достижима из ленты своего узла каталога
+		// (catalogBooks ищет cat_books по префиксу catPath+"\x00").
+		prefix := []byte(want.cat + "\x00" + string(store.UIDKey(b.UID)))
+		found := false
+		if err := st.View(func(tx *bolt.Tx) error {
+			found = tx.Bucket([]byte("cat_books")).Get(prefix) != nil
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !found {
+			t.Errorf("book %s unreachable from catalog node %q", want.file, want.cat)
+		}
+	}
+
+	err := st.View(func(tx *bolt.Tx) error {
+		for _, bucket := range []string{"uidmap", "cat_books"} {
+			c := tx.Bucket([]byte(bucket)).Cursor()
+			for k, _ := c.First(); k != nil; k, _ = c.Next() {
+				if strings.Contains(string(k), "//") || strings.HasSuffix(string(k), "/") {
+					t.Errorf("dirty %s key %q", bucket, k)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
