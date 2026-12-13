@@ -69,7 +69,9 @@ func (f Feed) Render() []byte {
 	b.WriteString(xmlHeader)
 	b.WriteString("<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:dcterms=\"http://purl.org/dc/terms\">\n")
 	textElem(&b, "id", f.ID)
-	textElem(&b, "icon", f.Icon)
+	if f.Icon != "" {
+		textElem(&b, "icon", f.Icon)
+	}
 	if f.Self != "" {
 		linkElem(&b, f.Self, relSelf, navLinkType, "")
 	}
@@ -168,6 +170,9 @@ func esc(s string) string {
 		case '>':
 			b.WriteString("&gt;")
 		default:
+			if isXMLForbidden(r) {
+				continue
+			}
 			b.WriteRune(r)
 		}
 	}
@@ -187,8 +192,15 @@ func escAttr(s string) string {
 		case '"':
 			b.WriteString("&quot;")
 		default:
+			if isXMLForbidden(r) {
+				continue
+			}
 			b.WriteRune(r)
 		}
 	}
 	return b.String()
+}
+
+func isXMLForbidden(r rune) bool {
+	return r < 0x20 && r != '\t' && r != '\n' && r != '\r'
 }

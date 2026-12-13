@@ -3,6 +3,7 @@ package opds
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"html"
 	"io"
 	"net/http"
@@ -20,7 +21,7 @@ func (s *Server) handleViewHTML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, ok := s.getBook(uid)
-	if !ok || b.Ext != "fb2" {
+	if !ok || b.Avail == 0 || b.Ext != "fb2" {
 		http.NotFound(w, r)
 		return
 	}
@@ -199,6 +200,34 @@ func safeLinkHref(href string) (string, bool) {
 	return h, true
 }
 
+const maxFB2TreeDepth = 200
+
+func treeDepth(root *fbNode) int {
+	type frame struct {
+		n     *fbNode
+		depth int
+	}
+	deep := 0
+	stack := []frame{{n: root, depth: 1}}
+	for len(stack) > 0 {
+		f := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if f.n == nil {
+			continue
+		}
+		if f.depth > deep {
+			deep = f.depth
+			if deep > maxFB2TreeDepth {
+				return deep
+			}
+		}
+		for _, c := range f.n.children {
+			stack = append(stack, frame{n: c, depth: f.depth + 1})
+		}
+	}
+	return deep
+}
+
 const viewCSS = `body{background:#16161d;color:#dcdcdc;font-family:Georgia,'Times New Roman',serif;max-width:46em;margin:0 auto;padding:1.5em 1em;line-height:1.55}
 h1{color:#f2f2f2;font-size:1.7em;margin-bottom:.2em}
 h2{color:#e8e8e8;font-size:1.25em;margin-top:1.4em}
@@ -240,6 +269,9 @@ func fb2ToHTML(data []byte, bookTitle string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if treeDepth(root) > maxFB2TreeDepth {
+		return nil, errors.New("fb2 tree too deep")
+	}
 	bins := fb2Binaries(root)
 	var body strings.Builder
 	var toc []tocEntry
@@ -272,7 +304,8 @@ func fb2ToHTML(data []byte, bookTitle string) ([]byte, error) {
 	}
 	out.WriteString(body.String())
 	out.WriteString("<a class=\"top-link\" href=\"#top\">↑ Наверх</a>\n")
-	out.WriteString("<script>function chFont(d){var b=document.body,s=parseFloat(getComputedStyle(b).fontSize);s=Math.min(30,Math.max(11,s+d));b.style.fontSize=s+'px';localStorage.setItem('fb2font',s)}</script>\n")
+	out.WriteString("<script>function chFont(d){var b=document.body,s=parseFloat(getComputedStyle(b).fontSize);s=Math.min(30,Math.max(11,s+d));b.style.fontSize=s+'px';try{localStorage.setItem('fb2font',s)}catch(e){}}</script>\n")
+	out.WriteString("<script>try{var f=parseFloat(localStorage.getItem('fb2font'));if(f>=11&&f<=30)document.body.style.fontSize=f+'px'}catch(e){}</script>\n")
 	out.WriteString("</body></html>\n")
 	return []byte(out.String()), nil
 }
