@@ -48,6 +48,9 @@ func OpenMobi(data []byte) (*MobiFile, error) {
 	end0 := len(data)
 	if mf.numRecords > 1 {
 		end0 = int(mf.offsets[1])
+		if end0 > len(data) {
+			end0 = len(data)
+		}
 	}
 	if off0 > len(data) || off0 > end0 {
 		return nil, errMOBI
@@ -132,6 +135,9 @@ func (mf *MobiFile) Cover() ([]byte, error) {
 	end := len(mf.data)
 	if rn+1 < mf.numRecords {
 		end = int(mf.offsets[rn+1])
+		if end > len(mf.data) {
+			end = len(mf.data)
+		}
 	}
 	if off > len(mf.data) || off > end {
 		return nil, errMOBI
