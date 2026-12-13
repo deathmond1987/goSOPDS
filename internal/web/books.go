@@ -1,11 +1,9 @@
 package web
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -269,20 +267,7 @@ func duplicateBooks(tx *bolt.Tx, uidStr string) ([]store.Book, error) {
 	if !ok {
 		return nil, nil
 	}
-	key := dedupe.Key(base)
-	var out []store.Book
-	c := tx.Bucket([]byte("books")).Cursor()
-	for k, v := c.First(); k != nil; k, v = c.Next() {
-		var b store.Book
-		if json.Unmarshal(v, &b) != nil || b.UID == uid || b.Avail == 0 {
-			continue
-		}
-		if dedupe.Key(b) == key {
-			out = append(out, b)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Docdate > out[j].Docdate })
-	return out, nil
+	return search.Duplicates(tx, base)
 }
 
 func shelfBooks(tx *bolt.Tx, uids []uint64) []store.Book {

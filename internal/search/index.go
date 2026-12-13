@@ -144,8 +144,23 @@ func ttlValue(docdate string, avail int) []byte {
 	return []byte(docdate + "\x00" + strconv.Itoa(avail))
 }
 
-func putTitleEntries(tx *bolt.Tx, st, docdate string, avail int, uid uint64) error {
+func dkeyTitle(title string) string {
+	return strings.ToUpper(strings.TrimSpace(title))
+}
+
+func dkeyKey(title string, uid uint64) []byte {
+	return []byte(dkeyTitle(title) + "\x00" + string(store.UIDKey(uid)))
+}
+
+func dkeyPrefix(title string) []byte {
+	return []byte(dkeyTitle(title) + "\x00")
+}
+
+func putTitleEntries(tx *bolt.Tx, st, title, docdate string, avail int, uid uint64) error {
 	if err := tx.Bucket([]byte("tuid")).Put(store.UIDKey(uid), tuidValue(st, docdate, avail)); err != nil {
+		return err
+	}
+	if err := tx.Bucket([]byte("dkey")).Put(dkeyKey(title, uid), ttlValue(docdate, avail)); err != nil {
 		return err
 	}
 	return tx.Bucket([]byte("ttl")).Put(ttlKey(st, uid), ttlValue(docdate, avail))
@@ -168,11 +183,11 @@ func IndexBook(tx *bolt.Tx, uid uint64, title, docdate string, avail int) error 
 			}
 		}
 	}
-	return putTitleEntries(tx, st, docdate, avail, uid)
+	return putTitleEntries(tx, st, title, docdate, avail, uid)
 }
 
 func UpdateBookIndex(tx *bolt.Tx, b store.Book) error {
-	return putTitleEntries(tx, SearchTitle(b.Title), b.Docdate, b.Avail, b.UID)
+	return putTitleEntries(tx, SearchTitle(b.Title), b.Title, b.Docdate, b.Avail, b.UID)
 }
 
 func UnindexBook(tx *bolt.Tx, uid uint64, title string) error {
@@ -190,6 +205,9 @@ func UnindexBook(tx *bolt.Tx, uid uint64, title string) error {
 			return err
 		}
 	}
+	if err := tx.Bucket([]byte("dkey")).Delete(dkeyKey(title, uid)); err != nil {
+		return err
+	}
 	return tx.Bucket([]byte("ttl")).Delete(ttlKey(st, uid))
 }
 
@@ -199,6 +217,14 @@ func indexReady(tx *bolt.Tx) bool {
 		return false
 	}
 	return string(b.Get([]byte("idx_state"))) == "done"
+}
+
+func dkeyReady(tx *bolt.Tx) bool {
+	b := tx.Bucket([]byte("meta"))
+	if b == nil {
+		return false
+	}
+	return string(b.Get([]byte("dkey_state"))) == "done"
 }
 
 func deleteUID(tx *bolt.Tx, bucket, prefix string, uid uint64) error {
@@ -228,7 +254,7 @@ func deleteUID(tx *bolt.Tx, bucket, prefix string, uid uint64) error {
 
 func Reindex(tx *bolt.Tx) (ReindexStats, error) {
 	var st ReindexStats
-	for _, name := range []string{"tok", "chars", "ttl", "tuid"} {
+	for _, name := range []string{"tok", "chars", "ttl", "tuid", "dkey"} {
 		if err := tx.DeleteBucket([]byte(name)); err != nil {
 			return st, err
 		}
@@ -263,6 +289,9 @@ func Reindex(tx *bolt.Tx) (ReindexStats, error) {
 	st.Backfilled = backfilled
 	meta := tx.Bucket([]byte("meta"))
 	meta.Delete([]byte("idx_progress"))
+	if err := meta.Put([]byte("dkey_state"), []byte("done")); err != nil {
+		return st, err
+	}
 	if err := meta.Put([]byte("idx_state"), []byte("done")); err != nil {
 		return st, err
 	}

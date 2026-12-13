@@ -36,7 +36,7 @@ func BackfillTitles(ctx context.Context, st *store.Store, log *slog.Logger) {
 	if skip {
 		return
 	}
-	names := []string{"ttl", "tuid"}
+	names := []string{"ttl", "tuid", "dkey"}
 	if full {
 		names = append(names, "tok", "chars")
 	}
@@ -95,7 +95,7 @@ func BackfillTitles(ctx context.Context, st *store.Store, log *slog.Logger) {
 					if err := IndexBook(tx, b.UID, b.Title, b.Docdate, b.Avail); err != nil {
 						return err
 					}
-				} else if err := putTitleEntries(tx, SearchTitle(b.Title), b.Docdate, b.Avail, b.UID); err != nil {
+				} else if err := putTitleEntries(tx, SearchTitle(b.Title), b.Title, b.Docdate, b.Avail, b.UID); err != nil {
 					return err
 				}
 				processed++
@@ -124,6 +124,9 @@ func BackfillTitles(ctx context.Context, st *store.Store, log *slog.Logger) {
 	err := st.Update(func(tx *bolt.Tx) error {
 		meta := tx.Bucket([]byte("meta"))
 		if err := meta.Delete([]byte("idx_progress")); err != nil {
+			return err
+		}
+		if err := meta.Put([]byte("dkey_state"), []byte("done")); err != nil {
 			return err
 		}
 		return meta.Put([]byte("idx_state"), []byte("done"))

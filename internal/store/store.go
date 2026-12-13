@@ -35,6 +35,7 @@ var Buckets = [][]byte{
 	[]byte("chars"),
 	[]byte("ttl"),
 	[]byte("tuid"),
+	[]byte("dkey"),
 	[]byte("covers"),
 	[]byte("users"),
 	[]byte("shelves"),

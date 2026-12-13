@@ -316,6 +316,10 @@ func TestBooksFastIndex(t *testing.T) {
 	if resp.Total != 1 {
 		t.Fatalf("series search: %+v", resp)
 	}
+	decode(t, doGet(t, srv, "/api/books?searchtype=d&searchterms=2"), &resp)
+	if resp.Total != 1 || resp.Items[0].UID != 6 {
+		t.Fatalf("doubles search (fast path): %+v", resp)
+	}
 	decode(t, doGet(t, srv, "/api/books?limit=2&page=2"), &resp)
 	if resp.Total != 6 || resp.Pages != 3 || resp.Page != 2 || len(resp.Items) != 2 {
 		t.Fatalf("pagination: %+v", resp)
