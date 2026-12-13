@@ -604,7 +604,7 @@ func (s *Scanner) processInpxTask(ctx context.Context, t task, batches chan<- ba
 				if ctx.Err() != nil {
 					return
 				}
-				s.processEntry(f, t, ent, batches, stats)
+				s.processEntry(ctx, f, t, ent, batches, stats)
 			}
 		}(t.Entries[lo:hi])
 	}
@@ -616,7 +616,7 @@ func (s *Scanner) processInpxTask(ctx context.Context, t task, batches chan<- ba
 		"elapsed", time.Since(start).Round(time.Millisecond).String())
 }
 
-func (s *Scanner) processEntry(f *inpx.File, t task, ent inpx.Entry, batches chan<- batch, stats *Stats) {
+func (s *Scanner) processEntry(ctx context.Context, f *inpx.File, t task, ent inpx.Entry, batches chan<- batch, stats *Stats) {
 	rc, err := f.OpenEntry(ent.Name)
 	if err != nil {
 		s.log.Warn("open entry", "file", t.InpxAbs, "entry", ent.Name, "err", err)
@@ -665,7 +665,7 @@ func (s *Scanner) processEntry(f *inpx.File, t task, ent inpx.Entry, batches cha
 			EntryMtime: ent.ModTime.Unix(),
 			Items:      items[i:end],
 		}
-		if !sendBatch(context.Background(), batches, batch{Kind: kindImport, Imp: ib}) {
+		if !sendBatch(ctx, batches, batch{Kind: kindImport, Imp: ib}) {
 			return
 		}
 	}
@@ -677,7 +677,7 @@ func (s *Scanner) processEntry(f *inpx.File, t task, ent inpx.Entry, batches cha
 			EntrySize:  ent.Size,
 			EntryMtime: ent.ModTime.Unix(),
 		}
-		sendBatch(context.Background(), batches, batch{Kind: kindImport, Imp: ib})
+		sendBatch(ctx, batches, batch{Kind: kindImport, Imp: ib})
 	}
 }
 

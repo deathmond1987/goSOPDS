@@ -3,7 +3,7 @@
 Статус: **аудит не завершён** (первая волна). Дата: 2026-12-13.
 Метод: чтение кода + `go test ./...` + verify-тесты `zz_verify_test.go`.
 
-Текущее состояние тестов: `go test ./...` — все пакеты ok. `go vet ./...` чисто, `gofmt` чисто. Исправленные баги покрыты регрессионными тестами (`internal/search`, `internal/dedupe`, `internal/web`).
+Текущее состояние тестов: `go test ./...` — все пакеты ok. `go vet ./...` чисто, `gofmt` чисто. Исправленные баги покрыты регрессионными тестами (`internal/search`, `internal/dedupe`, `internal/web`, `internal/scan`).
 
 Легенда severity: **Critical** — тихая порча данных/постоянно неверные результаты; **High** — зависание/видимые пользователю неверные данные; **Medium** — краевые случаи, ввод в заблуждение; **Low** — косметика/производительность.
 
@@ -11,12 +11,7 @@
 
 ## Подтверждено чтением кода
 
-### BUG-04 (High) — [В РАБОТЕ] Дедлок Scan при ошибке записи: `sendBatch(context.Background(), ...)` игнорирует отмену
-- Файлы: `internal/scan/scan.go:668` и `:680` (`processEntry`), сравнить с `scan.go:517-520`, `internal/scan/fallback.go:95-99,188-192` (там ctx используется).
-- Механизм: если `writerLoop` (`scan.go:715-728`) получает ошибку `st.Update` — он возвращает err, `fail()` вызывает `cancel()`. Но `processEntry` шлёт батчи в канал `batches` через `context.Background()` → воркеры, заблокированные на заполненном `batches` (буфер 64, читающего уже нет), разблокироваться не могут → `wg.Wait()` (`scan.go:246`) висит вечно → `Scan()` не завершается никогда, процесс не падает и не выходит по ошибке.
-- Триггер: любая ошибка Bolt при записи в момент, когда канал `batches` полон (диск full, IO error, closed tx).
-
-### BUG-05 (High) — Логическое удаление при скане не обновляет поисковый индекс и m2m → удалённые книги видны в выдаче
+### BUG-05 (High) — [В РАБОТЕ] Логическое удаление при скане не обновляет поисковый индекс и m2m → удалённые книги видны в выдаче
 - Файлы: `internal/scan/scan.go:1001-1045` (`finalize`): ставит `Avail=0` в бакете `books`, но **не трогает** `tuid`/`ttl`/`tok`/`chars` и **не чистит** `author_books`/`genre_books`/`series_books`/`cat_books`.
 - Последствия (при `idx_state=done`):
   1. `tuidPage` (`internal/search/query.go:201-231`) — «все книги» листает по `tuid` и фильтрует по **устаревшему** avail из tuid → удалённые книги остаются в выдачеbrowse.
@@ -78,7 +73,7 @@
 
 ## Тесты (класс: 47 файлов *_test.go, ~230 тестовых функций)
 
-- **BUG-86 (Info) Тесты: нулевое регрессионное покрытие найденных багов + два намеренных падения, маскирующих CI.** (а) Ни один тест не ссылается на BUG-04…BUG-85 (grep «BUG-» по *_test.go пуст); регрессии покрывают только zz_verify-файлы волны 1 (BUG-01/02/03 — падают намеренно). (б) `go test ./...` вечно красная из-за zz_verify (internal/dedupe — 1, internal/search — 2) → настоящие регрессии в CI невидимы; направление: build-tag `//go:build verify` либо отдельный CI-шаг. (в) Провалы покрытия по тяжёлым находкам: BUG-62 (path traversal) — в engine_test/torrent_test нет ни одного теста с сегментами `..`; BUG-74/BUG-75 (zip bomb, panic mobi) — TestMOBIFixture (bookmeta_test.go:101-134) только happy-path, битые офсеты/бомбы не тестируются; BUG-76 (charset) — charset_test покрывает только объявленные кодировки и «починку», кейс «заявлен utf-8 + битые байты → уничтожение данными» отсутствует; BUG-77 — TestUtilInfoAndClear (util_test.go:25-68) проверяет books/next_uid/last_scan, но НЕ `torrent`/`tgchats`; BUG-78 — config_test покрывает только SCAN_WATCH*, кейс `GOSOPDS_TELEBOT_ENABLE=no` → «остался включён» не протестирован; BUG-04/BUG-05 — тестов на дедлок sendBatch и finalize нет вовсе. (г) Тесты, фиксирующие квирки (при исправлении багов их нужно обновлять осознанно): `TestScanReskip`/`TestScanInpxChanged` (scan_test.go:304-361) фиксируют пропуск INPX при совпадении ТОЛЬКО размера (семейство BUG-12/BUG-73); `TestMOBIFixture:113` явно ожидает пустые Tags/Description с комментарием «as-is quirk» — метаданные mobi намеренно не извлекаются; `TestEnginePruneDisabledKeepsFiles` (engine_test.go:240-262) выключает prune точным «false» — парсинг «любое ≠ false» (BUG-66) не покрыт; `TestToUTF8RepairsMisdeclaredCP1251` (charset_test.go:47-52) фиксирует декодирование 1251 при декларации utf-8. (д) Flaky-риск: фиксированный `time.Sleep(200ms)` перед установкой токена во время Poll (bot_test.go:941-945) — на медленном CI возможна гонка; остальные sleep'ы — ограниченные polling-циклы с дедлайнами (примемлемо). (е) Гигиена в порядке: нет `t.Skip`, нет `t.Parallel` (всё последовательно), переменные окружения только через `t.Setenv` (автовосстановление), внешней сети в тестах нет (все URL — фикстуры/заглушки), e2e (playwright) ходит только на localhost.
+- **BUG-86 (Info) Тесты: нулевое регрессионное покрытие найденных багов + два намеренных падения, маскирующих CI.** (а) Ни один тест не ссылается на BUG-04…BUG-85 (grep «BUG-» по *_test.go пуст); регрессии покрывают только zz_verify-файлы волны 1 (BUG-01/02/03 — падают намеренно). (б) `go test ./...` вечно красная из-за zz_verify (internal/dedupe — 1, internal/search — 2) → настоящие регрессии в CI невидимы; направление: build-tag `//go:build verify` либо отдельный CI-шаг. (в) Провалы покрытия по тяжёлым находкам: BUG-62 (path traversal) — в engine_test/torrent_test нет ни одного теста с сегментами `..`; BUG-74/BUG-75 (zip bomb, panic mobi) — TestMOBIFixture (bookmeta_test.go:101-134) только happy-path, битые офсеты/бомбы не тестируются; BUG-76 (charset) — charset_test покрывает только объявленные кодировки и «починку», кейс «заявлен utf-8 + битые байты → уничтожение данными» отсутствует; BUG-77 — TestUtilInfoAndClear (util_test.go:25-68) проверяет books/next_uid/last_scan, но НЕ `torrent`/`tgchats`; BUG-78 — config_test покрывает только SCAN_WATCH*, кейс `GOSOPDS_TELEBOT_ENABLE=no` → «остался включён» не протестирован; BUG-05 — тестов на finalize нет вовсе (дедлок sendBatch закрыт тестом TestProcessEntryRespectsCancel). (г) Тесты, фиксирующие квирки (при исправлении багов их нужно обновлять осознанно): `TestScanReskip`/`TestScanInpxChanged` (scan_test.go:304-361) фиксируют пропуск INPX при совпадении ТОЛЬКО размера (семейство BUG-12/BUG-73); `TestMOBIFixture:113` явно ожидает пустые Tags/Description с комментарием «as-is quirk» — метаданные mobi намеренно не извлекаются; `TestEnginePruneDisabledKeepsFiles` (engine_test.go:240-262) выключает prune точным «false» — парсинг «любое ≠ false» (BUG-66) не покрыт; `TestToUTF8RepairsMisdeclaredCP1251` (charset_test.go:47-52) фиксирует декодирование 1251 при декларации utf-8. (д) Flaky-риск: фиксированный `time.Sleep(200ms)` перед установкой токена во время Poll (bot_test.go:941-945) — на медленном CI возможна гонка; остальные sleep'ы — ограниченные polling-циклы с дедлайнами (примемлемо). (е) Гигиена в порядке: нет `t.Skip`, нет `t.Parallel` (всё последовательно), переменные окружения только через `t.Setenv` (автовосстановление), внешней сети в тестах нет (все URL — фикстуры/заглушки), e2e (playwright) ходит только на localhost.
 
 ## web/src (SPA, Svelte 5)
 
@@ -213,7 +208,7 @@
 
 ## Прогресс аудита (обновлять по мере прохождения)
 
-- [x] Волна 1: `internal/search` (query/index/backfill), `internal/dedupe`, `internal/scan` (scan/fallback/watch), `internal/covers`, `internal/opds` (feeds/paginator), `internal/web` (books.go), `internal/serve` (частично) → BUG-03…BUG-15 (BUG-01…BUG-03 исправлены)
+- [x] Волна 1: `internal/search` (query/index/backfill), `internal/dedupe`, `internal/scan` (scan/fallback/watch), `internal/covers`, `internal/opds` (feeds/paginator), `internal/web` (books.go), `internal/serve` (частично) → BUG-03…BUG-15 (BUG-01…BUG-04 исправлены)
 - [x] `internal/store` → BUG-16…BUG-19 (Critical/High нет)
 - [x] `internal/auth` + `internal/web/auth.go` → BUG-20…BUG-26 (шелфы/IDOR — ок; смена пароля без инвалидации сессий — BUG-21)
 - [x] `internal/web` все хендлеры: `items.go`, `book.go`, `catalog.go`, `facets.go`, `people.go`, `genres.go`, `info.go`, `annotation.go`, `settings.go`, `spa.go`, `web.go`, `books.go` (полностью), `admin_*` (books, catalog, users, settings, torrent, booktracker, telegram) → BUG-27…BUG-39 (кроме admin-тестов)
@@ -238,4 +233,5 @@ go test ./... -count=1          # сейчас: все пакеты ok
 go test ./internal/search/ -run TestVerify -v   # BUG-01, BUG-02 починены — тесты зелёные
 go test ./internal/dedupe/ -run TestVerify -v   # BUG-03 починен — тесты зелёные
 go test ./internal/web/ -run TestDedupePage -v  # BUG-03: пагинация по свёрнутым изданиям
+go test ./internal/scan/ -run TestProcessEntryRespectsCancel -v  # BUG-04 починен — тест зелёный
 ```

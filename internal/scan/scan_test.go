@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 
 	"gosopds/internal/config"
+	"gosopds/internal/inpx"
 	"gosopds/internal/store"
 )
 
@@ -142,6 +144,38 @@ func sampleInp() string {
 	return line("Pushkin,A", "Fantasy", "  Русская сказка  ", "", "0", "skazka", "1024", "", "0", "fb2", "2020-01-01", "ru") + "\n" +
 		line("Tolstoy,L", "classic", "Анна Каренина", "ROMAN", "1", "annak", "2048", "", "1", "fb2", "2021-01-01", "ru") + "\n" +
 		line("Lewis,C", "fantasy:Fiction", "The Chronicles of Narnia", "Narnia", " 2 ", "narnia", "4096", "", "0", "epub", "1950-01-01", "en") + "\n"
+}
+
+func TestProcessEntryRespectsCancel(t *testing.T) {
+	s, _, lib := newTestScanner(t)
+	inpxPath := filepath.Join(lib, "list.inp")
+	makeInpx(t, inpxPath, "", map[string]string{"book.inp": sampleInp()})
+	f, err := inpx.Open(inpxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	entries, err := f.InpEntries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) == 0 {
+		t.Fatal("no entries in fixture")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	batches := make(chan batch)
+	stats := &Stats{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.processEntry(ctx, f, task{InpxAbs: inpxPath, InpxRel: "list.inp"}, entries[0], batches, stats)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("processEntry blocks on sendBatch despite cancelled ctx")
+	}
 }
 
 func TestScanImport(t *testing.T) {
