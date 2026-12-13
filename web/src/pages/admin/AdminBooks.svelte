@@ -207,9 +207,9 @@
               <span class="badge ok">avail={b.avail}</span>
             {/if}
           </td>
-          <td>
-            <button onclick={() => openEdit(b)} disabled={busy}>Правка</button>
-            <button onclick={() => del(b)} disabled={busy} class="danger">Удалить</button>
+          <td class="acts">
+            <button class="act" onclick={() => openEdit(b)} disabled={busy || editBusy}>Правка</button>
+            <button class="act danger" onclick={() => del(b)} disabled={busy}>Удалить</button>
           </td>
         </tr>
       {/each}
@@ -226,7 +226,8 @@
   .editcard label { display: block; margin: 0.4rem 0; }
   .editcard textarea { width: 100%; }
   button.ghost { background: transparent; color: inherit; }
-  button.danger { background: #a33; color: #fff; border-color: #a33; }
   .badge.ok { color: var(--accent); }
   .small { font-size: 0.8rem; }
+  .acts { white-space: nowrap; }
+  .acts .act { min-width: 7rem; }
 </style>

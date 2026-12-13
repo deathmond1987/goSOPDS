@@ -144,6 +144,24 @@ test('вкладка книги: список и правка с отменой'
   await expect(page.locator('.editcard')).toHaveCount(0)
 })
 
+test('кнопка «Удалить» во всех вкладках админки оформлена одинаково', async ({ page }) => {
+  await login(page)
+  const styles = []
+  for (const tab of ['books', 'catalog', 'users']) {
+    await page.goto(`/admin?tab=${tab}`)
+    const btn = page.locator('table.grid tbody tr').first().getByRole('button', { name: 'Удалить' })
+    await expect(btn).toBeVisible()
+    styles.push(
+      await btn.evaluate((el) => {
+        const cs = getComputedStyle(el)
+        return [cs.backgroundColor, cs.color, cs.borderColor, cs.padding, cs.fontSize, cs.borderRadius].join('|')
+      })
+    )
+  }
+  expect(styles[1], 'catalog vs books').toBe(styles[0])
+  expect(styles[2], 'users vs books').toBe(styles[0])
+})
+
 test('вкладка каталог: создание и удаление узла', async ({ page }) => {
   page.on('dialog', (d) => d.accept())
   await login(page)
@@ -194,4 +212,20 @@ test('правка книги: карточка попадает в поле з�
       { timeout: 5000 }
     )
     .toBe(true)
+})
+
+test('кнопки «Правка» и «Удалить» в строке книги одинакового размера', async ({ page }) => {
+  await login(page)
+  await page.goto('/admin?tab=books')
+  const row = page.locator('table.grid tbody tr').first()
+  const editBtn = row.getByRole('button', { name: 'Правка' })
+  const delBtn = row.getByRole('button', { name: 'Удалить' })
+  await expect(editBtn).toBeVisible()
+  await expect(delBtn).toBeVisible()
+  const a = await editBtn.boundingBox()
+  const b = await delBtn.boundingBox()
+  expect(a).not.toBeNull()
+  expect(b).not.toBeNull()
+  expect(Math.abs(a.width - b.width)).toBeLessThanOrEqual(1)
+  expect(Math.abs(a.height - b.height)).toBeLessThanOrEqual(1)
 })

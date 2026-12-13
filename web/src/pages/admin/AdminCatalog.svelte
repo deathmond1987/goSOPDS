@@ -109,6 +109,5 @@
 
 <style>
   .card label { display: block; margin: 0.4rem 0; }
-  button.danger { background: #a33; color: #fff; border-color: #a33; }
   .small { font-size: 0.8rem; }
 </style>

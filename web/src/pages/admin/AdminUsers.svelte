@@ -148,6 +148,5 @@
   .card label { display: block; margin: 0.4rem 0; }
   .card h3 { margin-top: 0; }
   button.ghost { background: transparent; color: inherit; }
-  button.danger { background: #a33; color: #fff; border-color: #a33; }
   .small { font-size: 0.8rem; }
 </style>
