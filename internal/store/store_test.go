@@ -111,3 +111,93 @@ func TestStoreOpenInvalidPath(t *testing.T) {
 		t.Error("opening a directory must fail")
 	}
 }
+
+func TestEnsureCatalogPathCleansPath(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "sopds.bolt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	err = st.Update(func(tx *bolt.Tx) error {
+		if err := EnsureCatalogPath(tx, "dir/", CatNormal, 0, false); err != nil {
+			return err
+		}
+		if err := EnsureCatalogPath(tx, "a/b//c/", CatZip, 10, false); err != nil {
+			return err
+		}
+		return EnsureCatalogPath(tx, "/", CatNormal, 0, false)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = st.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("catalog"))
+		if b.Get([]byte("dir/")) != nil {
+			t.Error("node dir/ must not exist")
+		}
+		n, ok := GetCatalogNode(tx, "dir")
+		if !ok || n.Name != "dir" || n.Parent != "." {
+			t.Errorf("node dir = %+v ok=%v", n, ok)
+		}
+		if b.Get([]byte("a/b//c/")) != nil {
+			t.Error("node a/b//c/ must not exist")
+		}
+		n, ok = GetCatalogNode(tx, "a/b/c")
+		if !ok || n.Name != "c" || n.Parent != "a/b" {
+			t.Errorf("node a/b/c = %+v ok=%v", n, ok)
+		}
+		if b.Get([]byte("/")) != nil {
+			t.Error("node / must not exist")
+		}
+		n, ok = GetCatalogNode(tx, ".")
+		if !ok || n.Name != "." {
+			t.Errorf("root node = %+v ok=%v", n, ok)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpsertCatalogNodeUpdatesNameParent(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "sopds.bolt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	err = st.Update(func(tx *bolt.Tx) error {
+		return UpsertCatalogNode(tx, CatalogNode{Path: "x/y", Parent: "x", CatType: CatZip, Size: 1}, false)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = st.Update(func(tx *bolt.Tx) error {
+		return UpsertCatalogNode(tx, CatalogNode{Path: "x/y", Name: "zzz", Parent: "x", CatType: CatZip, Size: 1}, false)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = st.Update(func(tx *bolt.Tx) error {
+		return UpsertCatalogNode(tx, CatalogNode{Path: "x/y", Name: "y", Parent: "x", CatType: CatZip, Size: 2}, true)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = st.Update(func(tx *bolt.Tx) error {
+		return UpsertCatalogNode(tx, CatalogNode{Path: "x/y", Name: "yy", Parent: "x", CatType: CatZip, Size: 2}, true)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = st.View(func(tx *bolt.Tx) error {
+		n, ok := GetCatalogNode(tx, "x/y")
+		if !ok || n.Name != "yy" || n.Size != 2 || n.Parent != "x" {
+			t.Errorf("node = %+v ok=%v, want Name=yy Size=2 Parent=x", n, ok)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

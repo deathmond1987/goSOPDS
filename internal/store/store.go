@@ -215,7 +215,8 @@ func (s *Store) DeleteUID(tx *bolt.Tx, identity string) error {
 }
 
 func EnsureCatalogPath(tx *bolt.Tx, path string, catType int, size int64, update bool) error {
-	if path == "" || path == "." {
+	path = filepath.Clean(path)
+	if path == "" || path == "." || path == "/" {
 		return putCatalog(tx, CatalogNode{Path: ".", Name: ".", CatType: CatNormal}, false)
 	}
 	head, tail := splitLast(path)
@@ -249,11 +250,13 @@ func UpsertCatalogNode(tx *bolt.Tx, n CatalogNode, update bool) error {
 	if err := json.Unmarshal(raw, &existing); err != nil {
 		return err
 	}
-	if existing.Size == n.Size && existing.CatType == n.CatType {
+	if existing.Size == n.Size && existing.CatType == n.CatType && existing.Name == n.Name && existing.Parent == n.Parent {
 		return nil
 	}
 	existing.Size = n.Size
 	existing.CatType = n.CatType
+	existing.Name = n.Name
+	existing.Parent = n.Parent
 	return b.Put([]byte(existing.Path), mustJSON(existing))
 }
 
