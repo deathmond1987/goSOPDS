@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"sort"
 	"strconv"
@@ -139,14 +140,18 @@ func (s *Server) bookEntry(tx *bolt.Tx, b store.Book, ds deliverySettings) Entry
 
 func (s *Server) bookContent(tx *bolt.Tx, b store.Book) string {
 	var sb strings.Builder
-	sb.WriteString("<b> Book name: </b>" + b.Title + "<br/>")
+	sb.WriteString("<b> Book name: </b>" + html.EscapeString(b.Title) + "<br/>")
 	if len(b.Authors) > 0 {
-		sb.WriteString("<b>Authors: </b>" + strings.Join(b.Authors, ", ") + "<br/>")
+		auth := make([]string, 0, len(b.Authors))
+		for _, a := range b.Authors {
+			auth = append(auth, html.EscapeString(a))
+		}
+		sb.WriteString("<b>Authors: </b>" + strings.Join(auth, ", ") + "<br/>")
 	}
 	if len(b.Genres) > 0 {
 		subs := make([]string, 0, len(b.Genres))
 		for _, g := range b.Genres {
-			subs = append(subs, genreSubsection(tx, g))
+			subs = append(subs, html.EscapeString(genreSubsection(tx, g)))
 		}
 		sb.WriteString("<b>Genres: </b>" + strings.Join(subs, ", ") + "<br/>")
 	}
@@ -154,16 +159,16 @@ func (s *Server) bookContent(tx *bolt.Tx, b store.Book) string {
 		names := make([]string, 0, len(b.Series))
 		nos := make([]string, 0, len(b.Series))
 		for _, sr := range b.Series {
-			names = append(names, sr.Ser)
+			names = append(names, html.EscapeString(sr.Ser))
 			nos = append(nos, strconv.Itoa(sr.No))
 		}
 		sb.WriteString("<b>Series: </b>" + strings.Join(names, ", ") + "<br/>")
 		sb.WriteString("<b>No in Series: </b>" + strings.Join(nos, ", ") + "<br/>")
 	}
-	sb.WriteString("<b>File: </b>" + b.Filename + "<br/>")
+	sb.WriteString("<b>File: </b>" + html.EscapeString(b.Filename) + "<br/>")
 	sb.WriteString("<b>File size: </b>" + strconv.FormatInt(b.Filesize/1000, 10) + "<br/>")
-	sb.WriteString("<b>Changes date: </b>" + b.Docdate + "<br/>")
-	sb.WriteString("<p class='book'>" + b.Annotation + "</p>")
+	sb.WriteString("<b>Changes date: </b>" + html.EscapeString(b.Docdate) + "<br/>")
+	sb.WriteString("<p class='book'>" + html.EscapeString(b.Annotation) + "</p>")
 	return sb.String()
 }
 

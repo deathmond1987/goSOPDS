@@ -690,6 +690,62 @@ func TestSearchPaginationMultiPage(t *testing.T) {
 	}
 }
 
+func TestBookContentEscapesHTML(t *testing.T) {
+	st, srv := seedStore(t)
+	err := st.Update(func(tx *bolt.Tx) error {
+		b := store.Book{
+			UID:          8,
+			Filename:     "evil<script>.fb2",
+			Path:         "Lib/evil.fb2",
+			Catalog:      "Lib",
+			Ext:          "fb2",
+			Title:        "Тест <script>alert(1)</script>",
+			Docdate:      "2020-01-01",
+			LangCode:     1,
+			Filesize:     1500,
+			CatType:      store.CatInp,
+			Avail:        2,
+			Registerdate: "2026-01-01T00:00:00Z",
+			Authors:      []string{"Жертва <img src=x onerror=alert(2)>"},
+			Genres:       []string{"evil"},
+			Series:       []store.SeriesRef{{Ser: "Серия <b>5</b>", No: 3}},
+			Annotation:   "<script>alert(3)</script>Аннотация",
+		}
+		if err := store.PutBook(tx, b); err != nil {
+			return err
+		}
+		uidKey := string(store.UIDKey(8))
+		if err := tx.Bucket([]byte("genre_books")).Put([]byte("evil\x00"+uidKey), []byte{}); err != nil {
+			return err
+		}
+		return store.IncLookup(tx, "G:evil")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := mustFeed(t, doGet(t, srv, "/opds/v2/search/books/g/evil/"))
+	e := entryByID(f, "b:8")
+	if e.ID == "" {
+		t.Fatalf("book b:8 missing from feed: %+v", f.Entry)
+	}
+	for _, raw := range []string{"<script>", "<img", "<b>5</b>"} {
+		if strings.Contains(e.Content, raw) {
+			t.Errorf("content contains raw %q: %q", raw, e.Content)
+		}
+	}
+	for _, esc := range []string{
+		"&lt;script&gt;alert(1)&lt;/script&gt;",
+		"&lt;img src=x onerror=alert(2)&gt;",
+		"Серия &lt;b&gt;5&lt;/b&gt;",
+		"evil&lt;script&gt;.fb2",
+		"&lt;script&gt;alert(3)&lt;/script&gt;Аннотация",
+	} {
+		if !strings.Contains(e.Content, esc) {
+			t.Errorf("content missing escaped %q: %q", esc, e.Content)
+		}
+	}
+}
+
 func TestSearchBooksDedupe(t *testing.T) {
 	st, srv := seedStore(t)
 	err := st.Update(func(tx *bolt.Tx) error {
