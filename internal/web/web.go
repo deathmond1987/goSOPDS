@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -16,18 +17,21 @@ type Server struct {
 	st           *store.Store
 	cv           *covers.Cache
 	cfg          config.Config
+	ctx          context.Context
 	tr           *torrent.Engine
 	rt           *rutracker.Watcher
 	loginLimiter *attemptLimiter
 }
 
 func NewServer(st *store.Store, cv *covers.Cache, cfg config.Config) *Server {
-	return &Server{st: st, cv: cv, cfg: cfg, loginLimiter: newAttemptLimiter(10, 15*time.Minute)}
+	return &Server{st: st, cv: cv, cfg: cfg, ctx: context.Background(), loginLimiter: newAttemptLimiter(10, 15*time.Minute)}
 }
 
 func (s *Server) SetTorrentEngine(e *torrent.Engine) { s.tr = e }
 
 func (s *Server) SetRutrackerWatcher(w *rutracker.Watcher) { s.rt = w }
+
+func (s *Server) SetBaseContext(ctx context.Context) { s.ctx = ctx }
 
 func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/info", requireGET(s.handleInfo))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 )
 
 func (s *Server) handleAdminTorrent(w http.ResponseWriter, r *http.Request) {
@@ -25,7 +26,11 @@ func (s *Server) handleAdminTorrent(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/sync"):
-			go func() { _ = s.tr.SyncNow(context.Background()) }()
+			syncCtx, cancel := context.WithTimeout(s.ctx, 10*time.Minute)
+			go func() {
+				defer cancel()
+				_ = s.tr.SyncNow(syncCtx)
+			}()
 			writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "started": true})
 		case strings.HasSuffix(r.URL.Path, "/stop"):
 			stopped := s.tr.Stop()

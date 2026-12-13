@@ -132,6 +132,7 @@ func Run(ctx context.Context, args []string) error {
 	opdsSrv := opds.NewServer(st, cv, cfg)
 	opdsSrv.Register(mux)
 	webSrv := web.NewServer(st, cv, cfg)
+	webSrv.SetBaseContext(ctx)
 	trEngine := torrent.NewEngine(st, cfg, log)
 	trEngine.SetScanCallback(runScan)
 	go trEngine.Run(ctx)
