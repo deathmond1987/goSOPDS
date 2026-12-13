@@ -10,7 +10,7 @@
     busy = true
     msg = ''
     try {
-      await api.adminSaveSetting(it.key, it.value)
+      await api.adminSaveSetting(it.key, it.value == null ? '' : String(it.value))
       msg = `Сохранено: ${it.key}`
       if (onChanged) await onChanged()
     } catch (e) {

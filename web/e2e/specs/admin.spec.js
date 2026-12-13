@@ -67,6 +67,21 @@ test('настройка сохраняется, применяется и сб�
   await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('UI E2E Title')
 })
 
+test('числовую настройку можно сохранить из UI', async ({ page }) => {
+  await login(page)
+  await page.goto('/admin?tab=settings')
+  const row = page.locator('table.grid tbody tr').filter({ hasText: 'GOSOPDS_COVER_THUMB_SIZE' })
+  await expect(row).toBeVisible()
+  await row.locator('input[type="number"]').fill('401')
+  await row.getByRole('button', { name: 'Сохранить' }).click()
+  await expect(page.getByText('Сохранено: GOSOPDS_COVER_THUMB_SIZE')).toBeVisible()
+  await page.reload()
+  const row2 = page.locator('table.grid tbody tr').filter({ hasText: 'GOSOPDS_COVER_THUMB_SIZE' }).first()
+  await expect(row2.locator('input[type="number"]')).toHaveValue('401')
+  await row2.getByRole('button', { name: 'Сброс' }).click()
+  await expect(page.getByText('Сброшен default: GOSOPDS_COVER_THUMB_SIZE')).toBeVisible()
+})
+
 test('некорректное значение настройки показывает ошибку', async ({ page }) => {
   await login(page)
   await page.goto('/admin?tab=settings')
