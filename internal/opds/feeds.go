@@ -567,7 +567,12 @@ func (s *Server) searchAuthorsFeed(w http.ResponseWriter, r *http.Request, typ, 
 				hits = append(hits, authorHit{name: rec.Name, st: st})
 			}
 		}
-		sort.Slice(hits, func(i, j int) bool { return hits[i].st < hits[j].st })
+		sort.Slice(hits, func(i, j int) bool {
+			if hits[i].st != hits[j].st {
+				return hits[i].st < hits[j].st
+			}
+			return hits[i].name < hits[j].name
+		})
 		return nil
 	})
 
@@ -637,7 +642,12 @@ func (s *Server) searchSeriesFeed(w http.ResponseWriter, r *http.Request, typ, t
 					}
 				}
 			}
-			sort.Slice(hits, func(i, j int) bool { return hits[i].st < hits[j].st })
+			sort.Slice(hits, func(i, j int) bool {
+				if hits[i].st != hits[j].st {
+					return hits[i].st < hits[j].st
+				}
+				return hits[i].ser < hits[j].ser
+			})
 			return nil
 		}
 		kind, ok := search.ParseKind(typ)
@@ -655,7 +665,12 @@ func (s *Server) searchSeriesFeed(w http.ResponseWriter, r *http.Request, typ, t
 				hits = append(hits, seriesHit{ser: rec.Ser, st: st})
 			}
 		}
-		sort.Slice(hits, func(i, j int) bool { return hits[i].st < hits[j].st })
+		sort.Slice(hits, func(i, j int) bool {
+			if hits[i].st != hits[j].st {
+				return hits[i].st < hits[j].st
+			}
+			return hits[i].ser < hits[j].ser
+		})
 		return nil
 	})
 

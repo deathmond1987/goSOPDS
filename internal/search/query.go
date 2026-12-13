@@ -776,7 +776,11 @@ func CatalogBooksPage(tx *bolt.Tx, cat string, page, limit int) ([]store.Book, i
 		}
 	}
 	sort.Slice(books, func(i, j int) bool {
-		return SearchTitle(books[i].Title) < SearchTitle(books[j].Title)
+		si, sj := SearchTitle(books[i].Title), SearchTitle(books[j].Title)
+		if si != sj {
+			return si < sj
+		}
+		return books[i].UID < books[j].UID
 	})
 	sel, page := pageSlice(books, page, limit)
 	return sel, len(books), page, nil

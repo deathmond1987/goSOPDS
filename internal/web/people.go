@@ -98,7 +98,12 @@ func (s *Server) peopleHandler(w http.ResponseWriter, r *http.Request, bucket, m
 		}
 		return nil
 	})
-	sort.Slice(hits, func(i, j int) bool { return hits[i].st < hits[j].st })
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].st != hits[j].st {
+			return hits[i].st < hits[j].st
+		}
+		return hits[i].name < hits[j].name
+	})
 	total := len(hits)
 	pages := (total + limit - 1) / limit
 	if pages > 0 && page > pages {

@@ -838,3 +838,105 @@ func TestHandlerBypassesMuxPathCleaning(t *testing.T) {
 		t.Errorf("books facet root: code=%d", w.Code)
 	}
 }
+
+func kosmosNames() []string {
+	var names []string
+	for _, base := range []string{"космос1", "космос2", "космос3", "космос4", "космос5", "космос6", "космос7"} {
+		names = append(names, strings.ToUpper(base), base)
+	}
+	return names
+}
+
+func TestSearchAuthorsFeedTieOrder(t *testing.T) {
+	st, srv := seedStore(t)
+	err := st.Update(func(tx *bolt.Tx) error {
+		for _, name := range kosmosNames() {
+			raw, err := json.Marshal(store.AuthorRec{Name: name, LangCode: 1})
+			if err != nil {
+				return err
+			}
+			if err := tx.Bucket([]byte("authors")).Put([]byte(name), raw); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := mustFeed(t, doGet(t, srv, "/opds/v2/search/authors/m/космос/"))
+	want := kosmosNames()
+	if len(f.Entry) != len(want) {
+		t.Fatalf("entries = %d, want %d", len(f.Entry), len(want))
+	}
+	for i := range want {
+		if f.Entry[i].Title != want[i] {
+			t.Errorf("entry %d = %q, want %q", i, f.Entry[i].Title, want[i])
+		}
+	}
+}
+
+func TestSearchSeriesFeedTieOrder(t *testing.T) {
+	st, srv := seedStore(t)
+	err := st.Update(func(tx *bolt.Tx) error {
+		for _, name := range kosmosNames() {
+			raw, err := json.Marshal(store.SeriesRec{Ser: name, LangCode: 1})
+			if err != nil {
+				return err
+			}
+			if err := tx.Bucket([]byte("series")).Put([]byte(name), raw); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := mustFeed(t, doGet(t, srv, "/opds/v2/search/series/m/космос/"))
+	want := kosmosNames()
+	if len(f.Entry) != len(want) {
+		t.Fatalf("entries = %d, want %d", len(f.Entry), len(want))
+	}
+	for i := range want {
+		if f.Entry[i].Title != want[i] {
+			t.Errorf("entry %d = %q, want %q", i, f.Entry[i].Title, want[i])
+		}
+	}
+}
+
+func TestSearchSeriesByAuthorFeedTieOrder(t *testing.T) {
+	st, srv := seedStore(t)
+	err := st.Update(func(tx *bolt.Tx) error {
+		for i, ser := range []string{"йодль", "ЙОДЛЬ"} {
+			uid := uint64(21 + i)
+			b := store.Book{UID: uid, Title: fmt.Sprintf("Книга %d", uid), Catalog: "Lib", Avail: 2,
+				Authors: []string{"ТестТ"}, Series: []store.SeriesRef{{Ser: ser, No: 1}}}
+			if err := store.PutBook(tx, b); err != nil {
+				return err
+			}
+			uidKey := string(store.UIDKey(uid))
+			if err := tx.Bucket([]byte("author_books")).Put([]byte("ТестТ\x00"+uidKey), []byte{}); err != nil {
+				return err
+			}
+		}
+		raw, err := json.Marshal(store.AuthorRec{Name: "ТестТ", LangCode: 1})
+		if err != nil {
+			return err
+		}
+		return tx.Bucket([]byte("authors")).Put([]byte("ТестТ"), raw)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := mustFeed(t, doGet(t, srv, "/opds/v2/search/series/a/ТестТ/"))
+	want := []string{"ЙОДЛЬ", "йодль"}
+	if len(f.Entry) != len(want) {
+		t.Fatalf("entries = %d, want %d", len(f.Entry), len(want))
+	}
+	for i := range want {
+		if f.Entry[i].Title != want[i] {
+			t.Errorf("entry %d = %q, want %q", i, f.Entry[i].Title, want[i])
+		}
+	}
+}

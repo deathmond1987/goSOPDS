@@ -755,3 +755,39 @@ func TestBookAnnotationEPUBAndViewHTML(t *testing.T) {
 		t.Fatalf("not persisted: %+v", stored)
 	}
 }
+
+func TestPeopleTieOrder(t *testing.T) {
+	st, srv := seedStore(t)
+	err := st.Update(func(tx *bolt.Tx) error {
+		for _, base := range []string{"космос1", "космос2", "космос3", "космос4", "космос5", "космос6", "космос7"} {
+			for _, name := range []string{strings.ToUpper(base), base} {
+				raw, err := json.Marshal(store.AuthorRec{Name: name, LangCode: 1})
+				if err != nil {
+					return err
+				}
+				if err := tx.Bucket([]byte("authors")).Put([]byte(name), raw); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ar peopleResponse
+	decode(t, doGet(t, srv, "/api/authors?searchtype=m&searchterms=космос"), &ar)
+	want := []string{"КОСМОС1", "космос1", "КОСМОС2", "космос2", "КОСМОС3", "космос3",
+		"КОСМОС4", "космос4", "КОСМОС5", "космос5", "КОСМОС6", "космос6", "КОСМОС7", "космос7"}
+	if ar.Total != len(want) {
+		t.Fatalf("total = %d, want %d", ar.Total, len(want))
+	}
+	if len(ar.Items) != len(want) {
+		t.Fatalf("items = %d, want %d", len(ar.Items), len(want))
+	}
+	for i := range want {
+		if ar.Items[i].Name != want[i] {
+			t.Errorf("item %d = %q, want %q", i, ar.Items[i].Name, want[i])
+		}
+	}
+}

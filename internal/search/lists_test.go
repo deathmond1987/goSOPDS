@@ -188,3 +188,59 @@ func TestPagedListsFast(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogBooksPageTieOrder(t *testing.T) {
+	st := newTestStore(t)
+	titles := []string{
+		"венера", "ВЕНЕРА", "марс", "СОЛНЦЕ", "луна", "солнце", "ЛУНА", "СОЛНЦЕ",
+		"венера", "марс", "МАРС", "СОЛНЦЕ", "марс", "ВЕНЕРА", "МАРС", "луна",
+		"земля", "ЗЕМЛЯ", "ЗЕМЛЯ", "земля", "венера", "ЛУНА",
+	}
+	err := st.Update(func(tx *bolt.Tx) error {
+		for i, title := range titles {
+			uid := uint64(i + 1)
+			b := store.Book{UID: uid, Title: title, Catalog: "Lib", Avail: 2, Docdate: "2020-01-01"}
+			if err := store.PutBook(tx, b); err != nil {
+				return err
+			}
+			uidKey := string(store.UIDKey(uid))
+			if err := tx.Bucket([]byte("cat_books")).Put([]byte("Lib\x00"+uidKey), []byte{}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	BackfillTitles(t.Context(), st, discardLog())
+
+	collect := func() []uint64 {
+		var uids []uint64
+		err := st.View(func(tx *bolt.Tx) error {
+			books, _, _, err := CatalogBooksPage(tx, "Lib", 1, 60)
+			if err != nil {
+				return err
+			}
+			uids = uidsOf(books)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return uids
+	}
+
+	setIdxState(t, st, "done")
+	fast := collect()
+	setIdxState(t, st, "none")
+	legacy := collect()
+
+	want := "1,2,9,14,21,17,18,19,20,5,7,16,22,3,10,11,13,15,4,6,8,12"
+	if got := strings.Join(uids(fast), ","); got != want {
+		t.Errorf("indexed order = %s, want %s", got, want)
+	}
+	if got := strings.Join(uids(legacy), ","); got != want {
+		t.Errorf("legacy order = %s, want %s", got, want)
+	}
+}
