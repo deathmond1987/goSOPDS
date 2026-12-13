@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -145,13 +146,38 @@ func (f *File) OpenEntry(name string) (io.ReadCloser, error) {
 	return nil, fmt.Errorf("entry not found: %s", name)
 }
 
+const maxInpLine = 16 * 1024 * 1024
+
+var errLineTooLong = errors.New("inpx: line too long")
+
+// ParseEntry читает записи entry построчно.
 func (f *File) ParseEntry(rc io.Reader) ([]*Record, error) {
-	scanner := bufio.NewScanner(rc)
-	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	recs, _, err := f.ParseEntryWithSkipped(rc)
+	return recs, err
+}
+
+// ParseEntryWithSkipped — то же, что ParseEntry, но дополнительно возвращает
+// число пропущенных сверхдлинных строк. Одиночная сверхдлинная строка
+// пропускается ПОЧАСНО и не обрывает парсинг остального entry (BUG-73);
+// прерыванием является только ошибка ввода-вывода — при ней возвращаются
+// уже разобранные записи вместе с ошибкой.
+func (f *File) ParseEntryWithSkipped(rc io.Reader) ([]*Record, int, error) {
+	r := bufio.NewReaderSize(rc, 64*1024)
 	var out []*Record
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		line = bytes.TrimSuffix(line, []byte("\r"))
+	skipped := 0
+	for {
+		line, err := readBoundedLine(r, maxInpLine)
+		if err != nil {
+			switch {
+			case errors.Is(err, errLineTooLong):
+				skipped++
+				continue
+			case errors.Is(err, io.EOF):
+				return out, skipped, nil
+			default:
+				return out, skipped, err
+			}
+		}
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
@@ -161,10 +187,50 @@ func (f *File) ParseEntry(rc io.Reader) ([]*Record, error) {
 		}
 		out = append(out, rec)
 	}
-	if err := scanner.Err(); err != nil {
-		return out, err
+}
+
+// readBoundedLine читает одну строку (без завершающих \n или \r\n). Если строка
+// длиннее max байт, её остаток считывается и отбрасывается, возвращается
+// errLineTooLong.
+func readBoundedLine(r *bufio.Reader, max int) ([]byte, error) {
+	var buf []byte
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if len(chunk) > 0 {
+			buf = append(buf, chunk...)
+		}
+		if len(buf) > max {
+			// строка уже длиннее лимита: доесть остаток (если есть) и отбросить
+			if err != bufio.ErrBufferFull {
+				return nil, errLineTooLong
+			}
+			for {
+				_, derr := r.ReadSlice('\n')
+				if derr == nil || derr == io.EOF {
+					return nil, errLineTooLong
+				}
+				if derr != bufio.ErrBufferFull {
+					return nil, derr
+				}
+			}
+		}
+		switch {
+		case err == nil:
+			return trimEOL(buf), nil
+		case err == io.EOF:
+			if len(buf) == 0 {
+				return nil, io.EOF
+			}
+			return trimEOL(buf), nil
+		case err != bufio.ErrBufferFull:
+			return buf, err
+		}
 	}
-	return out, nil
+}
+
+func trimEOL(b []byte) []byte {
+	b = bytes.TrimSuffix(b, []byte("\n"))
+	return bytes.TrimSuffix(b, []byte("\r"))
 }
 
 func (f *File) ParseLine(line []byte) *Record {

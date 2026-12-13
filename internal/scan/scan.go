@@ -119,6 +119,9 @@ type importBatch struct {
 	EntrySize  int64
 	EntryMtime int64
 	Items      []importItem
+	// NoStamp — entry не штампуется, если его парсинг завершился ошибкой:
+	// на следующем скане запись будет обработана повторно (BUG-73).
+	NoStamp bool
 }
 
 type importItem struct {
@@ -624,11 +627,14 @@ func (s *Scanner) processEntry(ctx context.Context, f *inpx.File, t task, ent in
 		stats.BadFiles.Add(1)
 		return
 	}
-	recs, err := f.ParseEntry(rc)
+	recs, skipped, err := f.ParseEntryWithSkipped(rc)
 	rc.Close()
 	if err != nil {
 		s.log.Warn("parse entry", "file", t.InpxAbs, "entry", ent.Name, "err", err)
 		stats.BadFiles.Add(1)
+	}
+	if skipped > 0 {
+		s.log.Warn("parse entry: skipped overlong lines", "file", t.InpxAbs, "entry", ent.Name, "skipped", skipped)
 	}
 	entryRel := t.InpxRel + "/" + ent.Name
 	var items []importItem
@@ -665,6 +671,7 @@ func (s *Scanner) processEntry(ctx context.Context, f *inpx.File, t task, ent in
 			EntrySize:  ent.Size,
 			EntryMtime: ent.ModTime.Unix(),
 			Items:      items[i:end],
+			NoStamp:    err != nil,
 		}
 		if !sendBatch(ctx, batches, batch{Kind: kindImport, Imp: ib}) {
 			return
@@ -677,6 +684,7 @@ func (s *Scanner) processEntry(ctx context.Context, f *inpx.File, t task, ent in
 			EntryRel:   entryRel,
 			EntrySize:  ent.Size,
 			EntryMtime: ent.ModTime.Unix(),
+			NoStamp:    err != nil,
 		}
 		sendBatch(ctx, batches, batch{Kind: kindImport, Imp: ib})
 	}
@@ -808,8 +816,21 @@ func (s *Scanner) ensureInpxNode(tx *bolt.Tx, rel string, size int64, update boo
 }
 
 func (s *Scanner) applyImport(tx *bolt.Tx, ib *importBatch, scanID int64, stats *Stats) error {
-	if err := s.ensureInpxNode(tx, ib.InpxRel, ib.InpxSize, true); err != nil {
-		return err
+	// Узел .inp-файла: при ошибке парсинга entry помечаем файл «грязным»
+	// (сентинельный размер 0), чтобы файловый пропуск по совпадению размера
+	// не проглотил повторную обработку (BUG-73). Здоровые entry-батчи dirty-узел
+	// не чинят — чинит его kindNode-батч, посылаемый когда все entry stamped.
+	writeNode := true
+	nodeSize := ib.InpxSize
+	if ib.NoStamp {
+		nodeSize = 0
+	} else if node, ok := store.GetCatalogNode(tx, ib.InpxRel); ok && node.Size == 0 {
+		writeNode = false
+	}
+	if writeNode {
+		if err := s.ensureInpxNode(tx, ib.InpxRel, nodeSize, true); err != nil {
+			return err
+		}
 	}
 	entryDir := path.Dir(ib.EntryRel)
 	entryName := path.Base(ib.EntryRel)
@@ -828,8 +849,10 @@ func (s *Scanner) applyImport(tx *bolt.Tx, ib *importBatch, scanID int64, stats 
 	if err := store.UpsertCatalogNode(tx, inpNode, true); err != nil {
 		return err
 	}
-	if err := store.PutStamp(tx, ib.EntryRel, store.Stamp{Size: ib.EntrySize, Mtime: ib.EntryMtime}); err != nil {
-		return err
+	if !ib.NoStamp {
+		if err := store.PutStamp(tx, ib.EntryRel, store.Stamp{Size: ib.EntrySize, Mtime: ib.EntryMtime}); err != nil {
+			return err
+		}
 	}
 	for i := range ib.Items {
 		if err := s.applyItem(tx, ib.EntryRel, ib.Items[i], scanID, stats); err != nil {

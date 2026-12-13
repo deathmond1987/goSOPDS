@@ -2,6 +2,8 @@ package inpx
 
 import (
 	"archive/zip"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,5 +174,66 @@ func TestInpEntries(t *testing.T) {
 	}
 	if len(entries) != 2 {
 		t.Fatalf("entries = %v, want 2 (.inp and .INP)", entries)
+	}
+}
+
+func validInpLine(title, file string) string {
+	return strings.Join([]string{"Author", "genre", title, "", "0", file, "1024", "", "0", "fb2", "2020-01-01", "ru"}, "\x04")
+}
+
+func TestParseEntrySkipsOverlongLine(t *testing.T) {
+	f, err := Open(buildZip(t, "test.inpx", map[string]string{"list.inp": "x"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	content := validInpLine("Title 1", "book1") + "\n" +
+		strings.Repeat("x", maxInpLine+1) + "\n" +
+		validInpLine("Title 2", "book2") // без завершающего \n
+	recs, skipped, err := f.ParseEntryWithSkipped(strings.NewReader(content))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if skipped != 1 {
+		t.Errorf("skipped = %d, want 1", skipped)
+	}
+	if len(recs) != 2 || recs[0].Get(FieldTitle) != "Title 1" || recs[1].Get(FieldTitle) != "Title 2" {
+		t.Errorf("recs = %+v, want records before and after the overlong line", recs)
+	}
+}
+
+type errReader struct {
+	data []byte
+	err  error
+}
+
+func (r *errReader) Read(p []byte) (int, error) {
+	if len(r.data) > 0 {
+		n := copy(p, r.data)
+		r.data = r.data[n:]
+		return n, nil
+	}
+	return 0, r.err
+}
+
+func TestParseEntryIOErrorPartial(t *testing.T) {
+	f, err := Open(buildZip(t, "test.inpx", map[string]string{"list.inp": "x"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	rc := &errReader{
+		data: []byte(validInpLine("Title 1", "book1") + "\n"),
+		err:  io.ErrUnexpectedEOF,
+	}
+	recs, _, err := f.ParseEntryWithSkipped(rc)
+	if err == nil {
+		t.Fatal("parse: want error")
+	}
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("parse err = %v, want io.ErrUnexpectedEOF", err)
+	}
+	if len(recs) != 1 || recs[0].Get(FieldTitle) != "Title 1" {
+		t.Errorf("recs = %+v, want partial records before the error", recs)
 	}
 }

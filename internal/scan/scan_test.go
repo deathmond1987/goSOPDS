@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -647,5 +648,87 @@ func TestScanFallbackReviveKeepsSearch(t *testing.T) {
 	}
 	if n := len(searchTitles(t, st, search.KindContains, "ТЕСТОВАЯ")); n != 1 {
 		t.Fatalf("revived book missing from search: %d hits", n)
+	}
+}
+
+func TestScanCorruptEntryNoStampRetry(t *testing.T) {
+	s, st, lib := newTestScanner(t)
+	inpxPath := filepath.Join(lib, "Books", "lib.inpx")
+	content := sampleInp()
+	for i := 0; i < 300; i++ {
+		content += line("Author", "testgenre", fmt.Sprintf("Book %d", i), "", "0", fmt.Sprintf("file%d", i), "1024", "", "0", "fb2", "2020-01-01", "ru") + "\n"
+	}
+	makeInpx(t, inpxPath, "", map[string]string{"list.inp": content})
+	raw, err := os.ReadFile(inpxPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) < 500 {
+		t.Fatalf("fixture too small: %d", len(raw))
+	}
+	// Локальный заголовок "list.inp" занимает 30+8 байт; ломаем байт внутри
+	// сжатого потока → ParseEntry вернёт ошибку чтения.
+	raw[138] ^= 0xFF
+	if err := os.WriteFile(inpxPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	entryRel := "Books/lib.inpx/list.inp"
+	hasStamp := func() bool {
+		t.Helper()
+		var ok bool
+		if err := st.View(func(tx *bolt.Tx) error {
+			_, ok = store.GetStamp(tx, entryRel)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+
+	stats, err := s.Scan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.BadFiles.Load() != 1 || stats.InpProcessed.Load() != 1 {
+		t.Fatalf("bad/processed = %d/%d, want 1/1", stats.BadFiles.Load(), stats.InpProcessed.Load())
+	}
+	if hasStamp() {
+		t.Fatal("entry stamped despite parse error (BUG-73)")
+	}
+
+	// Без stamp'а entry обязан быть обработан повторно: файловый пропуск по
+	// «грязной» ноде (.inp узел с сентинельным размером) не должен его проглотить.
+	stats2, err := s.Scan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats2.InpxSkipped.Load() != 0 || stats2.InpProcessed.Load() != 1 {
+		t.Fatalf("skipped/processed = %d/%d, want 0/1", stats2.InpxSkipped.Load(), stats2.InpProcessed.Load())
+	}
+
+	// Файл починен → entry полностью импортируется и штампуется.
+	makeInpx(t, inpxPath, "", map[string]string{"list.inp": content})
+	stats3, err := s.Scan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats3.BadFiles.Load() != 0 {
+		t.Fatalf("bad after repair = %d, want 0", stats3.BadFiles.Load())
+	}
+	if !hasStamp() {
+		t.Fatal("entry not stamped after successful import")
+	}
+
+	// Нода .inp чинится kindNode-батчем; следующий скан пропускает файл целиком.
+	if _, err := s.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	stats4, err := s.Scan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats4.InpxSkipped.Load() != 1 || stats4.InpProcessed.Load() != 0 {
+		t.Fatalf("skipped/processed = %d/%d, want 1/0", stats4.InpxSkipped.Load(), stats4.InpProcessed.Load())
 	}
 }
