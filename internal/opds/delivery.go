@@ -2,6 +2,7 @@ package opds
 
 import (
 	"archive/zip"
+	"context"
 	"io"
 	"net/http"
 	"os"
@@ -25,6 +26,10 @@ const (
 )
 
 var nozipFormats = map[string]bool{"epub": true, "mobi": true}
+
+const maxConcurrentConverts = 2
+
+var convertTimeout = 5 * time.Minute
 
 var translitMap = map[rune]string{
 	'а': "a", 'б': "b", 'в': "v", 'г': "g", 'д': "d", 'е': "e", 'ё': "e",
@@ -314,6 +319,15 @@ func (s *Server) convertHandler(w http.ResponseWriter, r *http.Request, uid uint
 		http.NotFound(w, r)
 		return
 	}
+	if s.convSem != nil {
+		select {
+		case s.convSem <- struct{}{}:
+			defer func() { <-s.convSem }()
+		default:
+			http.Error(w, "too many conversions in progress", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	srcPath, isTmp, err := s.resolveSourceFile(b)
 	if err != nil {
 		http.NotFound(w, r)
@@ -334,10 +348,15 @@ func (s *Server) convertHandler(w http.ResponseWriter, r *http.Request, uid uint
 	outName := out.Name()
 	out.Close()
 	defer os.Remove(outName)
-	cmd := exec.CommandContext(r.Context(), converter, srcPath, outName)
+	ctx, cancel := context.WithTimeout(r.Context(), convertTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, converter, srcPath, outName)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
-	_ = cmd.Run()
+	if err := cmd.Run(); err != nil {
+		http.NotFound(w, r)
+		return
+	}
 	fi, serr := os.Stat(outName)
 	if serr != nil || fi.Size() == 0 {
 		http.NotFound(w, r)

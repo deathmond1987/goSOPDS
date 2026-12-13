@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 
@@ -438,5 +439,57 @@ func TestDeliveryRejectsUnavailableBook(t *testing.T) {
 	}
 	if _, ok := auth.ShelfGet(st, "reader", 1); ok {
 		t.Fatal("shelf polluted by unavailable book on convert")
+	}
+}
+
+func TestConvertRejectsPartialOutputOnConverterFailure(t *testing.T) {
+	st, srv := seedDelivery(t)
+	script := writeScript(t, t.TempDir(), "printf 'PARTIAL-EPUB' > \"$2\"\nexit 1\n")
+	setSetting(t, st, "GOSOPDS_FB2TOEPUB", script)
+	w := doGet(t, srv, "/opds/v2/convert/1/epub/")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("code = %d body = %q", w.Code, w.Body.String())
+	}
+}
+
+func TestConvertTimeout(t *testing.T) {
+	st, srv := seedDelivery(t)
+	script := writeScript(t, t.TempDir(), "printf 'PARTIAL-EPUB' > \"$2\"\nexec sleep 2\n")
+	setSetting(t, st, "GOSOPDS_FB2TOEPUB", script)
+	old := convertTimeout
+	convertTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { convertTimeout = old })
+	w := doGet(t, srv, "/opds/v2/convert/1/epub/")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("code = %d body = %q", w.Code, w.Body.String())
+	}
+	if len(srv.convSem) != 0 {
+		t.Fatal("conversion slot leaked after timeout")
+	}
+}
+
+func TestConvertConcurrencyLimit(t *testing.T) {
+	st, srv := seedDelivery(t)
+	script := writeScript(t, t.TempDir(), "printf 'CONVERTED-EPUB' > \"$2\"\n")
+	setSetting(t, st, "GOSOPDS_FB2TOEPUB", script)
+	srv.convSem <- struct{}{}
+	srv.convSem <- struct{}{}
+	if w := doGet(t, srv, "/opds/v2/convert/1/epub/"); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("saturated code = %d", w.Code)
+	}
+	if len(srv.convSem) != 2 {
+		t.Fatal("saturated request consumed a conversion slot")
+	}
+	<-srv.convSem
+	w := doGet(t, srv, "/opds/v2/convert/1/epub/")
+	if w.Code != http.StatusOK {
+		t.Fatalf("code = %d body = %q", w.Code, w.Body.String())
+	}
+	if len(srv.convSem) != 1 {
+		t.Fatal("conversion slot not released")
+	}
+	<-srv.convSem
+	if len(srv.convSem) != 0 {
+		t.Fatal("conversion slot leaked")
 	}
 }

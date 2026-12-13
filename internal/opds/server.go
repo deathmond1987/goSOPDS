@@ -93,13 +93,14 @@ func settingValue(st *store.Store, key string) (string, bool) {
 }
 
 type Server struct {
-	st  *store.Store
-	cv  *covers.Cache
-	cfg config.Config
+	st      *store.Store
+	cv      *covers.Cache
+	cfg     config.Config
+	convSem chan struct{}
 }
 
 func NewServer(st *store.Store, cv *covers.Cache, cfg config.Config) *Server {
-	return &Server{st: st, cv: cv, cfg: cfg}
+	return &Server{st: st, cv: cv, cfg: cfg, convSem: make(chan struct{}, maxConcurrentConverts)}
 }
 
 func (s *Server) Register(mux *http.ServeMux) {
