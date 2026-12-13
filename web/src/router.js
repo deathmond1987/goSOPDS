@@ -14,4 +14,7 @@ export function navigate(to) {
   window.scrollTo(0, 0)
 }
 
-window.addEventListener('popstate', () => route.set(parse()))
+window.addEventListener('popstate', () => {
+  route.set(parse())
+  window.scrollTo(0, 0)
+})
