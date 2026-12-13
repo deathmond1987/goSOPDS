@@ -59,6 +59,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/rutracker/", s.adminGate(s.handleAdminRutracker))
 	mux.HandleFunc("/api/admin/telegram/test", s.adminGate(s.handleAdminTelegramTest))
 	mux.HandleFunc("/api/", s.handleAPIUnknown)
+	s.registerStatic(mux)
 	s.registerSPA(mux)
 }
 

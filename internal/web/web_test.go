@@ -1017,3 +1017,17 @@ func TestGenresSkipsEmptySection(t *testing.T) {
 		t.Fatalf("sections with uncategorized genre: %+v", resp)
 	}
 }
+
+func TestStaticFavicon(t *testing.T) {
+	_, srv := seedStore(t)
+	w := doGet(t, srv, "/static/images/favicon.ico")
+	if w.Code != http.StatusOK {
+		t.Fatalf("favicon code = %d", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "image/x-icon" {
+		t.Fatalf("favicon content-type = %q", ct)
+	}
+	if body := w.Body.Bytes(); !bytes.HasPrefix(body, []byte{0, 0, 1, 0}) {
+		t.Fatalf("favicon body is not ICO: %x", body[:8])
+	}
+}
