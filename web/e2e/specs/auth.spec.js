@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { login, logout, clearShelf, bookByTitle } from './helpers.js'
+import { login, logout, clearShelf, bookByTitle, watchErrors, ADMIN_USER, ADMIN_PASS } from './helpers.js'
 
 test('аноним видит приглашение войти на полке', async ({ page }) => {
   await page.goto('/shelf')
@@ -14,6 +14,41 @@ test('неверный пароль показывает ошибку', async ({
   await page.getByRole('button', { name: 'Войти', exact: true }).click()
   await expect(page.locator('.error')).toContainText('Ошибка:')
   await expect(page).toHaveURL(/\/login/)
+})
+
+test('next с кросс-доменом отбрасывается и вход не падает', async ({ page }) => {
+  const { pageErrors } = watchErrors(page)
+  await page.goto('/login?next=//evil.example/steal')
+  await page.locator('input[autocomplete="username"]').fill(ADMIN_USER)
+  await page.locator('input[autocomplete="current-password"]').fill(ADMIN_PASS)
+  await page.getByRole('button', { name: 'Войти', exact: true }).click()
+  await expect(page).toHaveURL(/\/shelf$/)
+  await expect(page.locator('.error')).toHaveCount(0)
+  await page.waitForTimeout(200)
+  expect(pageErrors).toEqual([])
+})
+
+test('next с обратным слэшем не уводит на другой origin', async ({ page }) => {
+  const { pageErrors } = watchErrors(page)
+  await page.goto('/login?next=/\\evil.example/steal')
+  await page.locator('input[autocomplete="username"]').fill(ADMIN_USER)
+  await page.locator('input[autocomplete="current-password"]').fill(ADMIN_PASS)
+  await page.getByRole('button', { name: 'Войти', exact: true }).click()
+  await expect(page).toHaveURL(/\/shelf$/)
+  await expect(page.locator('.error')).toHaveCount(0)
+  await page.waitForTimeout(200)
+  expect(pageErrors).toEqual([])
+})
+
+test('next с внутренним путём сохраняется после входа', async ({ page }) => {
+  const { pageErrors } = watchErrors(page)
+  await page.goto('/login?next=/catalog?lang=1')
+  await page.locator('input[autocomplete="username"]').fill(ADMIN_USER)
+  await page.locator('input[autocomplete="current-password"]').fill(ADMIN_PASS)
+  await page.getByRole('button', { name: 'Войти', exact: true }).click()
+  await expect(page).toHaveURL(/\/catalog\?lang=1$/)
+  await page.waitForTimeout(200)
+  expect(pageErrors).toEqual([])
 })
 
 test('логин, добавление на полку, удаление и выход', async ({ page }) => {

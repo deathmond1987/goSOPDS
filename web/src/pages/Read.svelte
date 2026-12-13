@@ -18,6 +18,7 @@
   let resizeTimer = null
   let lastWheel = 0
   let animating = false
+  let loadToken = 0
 
   function posKey() {
     return `readpos:${uid}`
@@ -28,6 +29,7 @@
   }
 
   async function load() {
+    const t = ++loadToken
     state = 'loading'
     srcHolder = null
     pages = []
@@ -35,6 +37,7 @@
     page = 0
     try {
       const res = await fetch(`/opds/view_html/${uid}/`)
+      if (t !== loadToken) return
       if (res.status === 401) {
         state = 'error'
         error = 'Нужно войти'
@@ -46,6 +49,7 @@
         return
       }
       const html = await res.text()
+      if (t !== loadToken) return
       const doc = new DOMParser().parseFromString(html, 'text/html')
       title = doc.querySelector('.fb2-desc h1')?.textContent?.trim() || doc.title || 'Книга'
       document.getElementById('fb2view-style')?.remove()
@@ -63,6 +67,7 @@
       srcHolder = holder
       state = 'ready'
     } catch (e) {
+      if (t !== loadToken) return
       state = 'error'
       error = e.message
     }

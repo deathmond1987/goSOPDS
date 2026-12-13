@@ -30,7 +30,9 @@
   <Link href="/genres" class={path === "/genres" ? "active" : ""}>Жанры</Link>
   {#if $session.authenticated}
     <Link href="/shelf" class={path === "/shelf" ? "active" : ""}>Полка</Link>
-    <Link href="/admin" class={path === "/admin" ? "active" : ""}>Админка</Link>
+    {#if $session.is_admin}
+      <Link href="/admin" class={path === "/admin" ? "active" : ""}>Админка</Link>
+    {/if}
   {:else}
     <Link href="/login" class={path === "/login" ? "active" : ""}>Войти</Link>
   {/if}

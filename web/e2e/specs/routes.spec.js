@@ -50,7 +50,8 @@ test('/admin без сессии не роняет страницу', async ({ p
   const { pageErrors } = watchErrors(page)
   await page.goto('/admin')
   await expect(page.getByRole('heading', { level: 1, name: 'Админка' })).toBeVisible()
-  await expect(page.locator('main')).toContainText(/Ошибка:/)
+  await expect(page.locator('main')).toContainText('Нужно войти, чтобы открыть админку')
+  await expect(page.getByRole('button', { name: 'Настройки', exact: true })).toHaveCount(0)
   expect(pageErrors).toEqual([])
 })
 

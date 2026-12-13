@@ -1,5 +1,6 @@
 <script>
   import { navigate } from '../../router.js'
+  import { session } from '../../auth.js'
 import AdminSettings from './AdminSettings.svelte'
 import AdminBooks from './AdminBooks.svelte'
 import AdminCatalog from './AdminCatalog.svelte'
@@ -32,28 +33,38 @@ import AdminCatalog from './AdminCatalog.svelte'
 </script>
 
 <h1>Админка</h1>
-<div class="tabs">
-  {#each tabs as [name, label]}
-    <button class:current={tab === name} onclick={() => go(name)}>{label}</button>
-  {/each}
-</div>
-
-{#if tab === 'settings'}
-  <AdminSettings />
-{:else if tab === 'books'}
-  <AdminBooks />
-{:else if tab === 'catalog'}
-  <AdminCatalog />
-{:else if tab === 'users'}
-  <AdminUsers />
-{:else if tab === 'torrent'}
-  <AdminTorrent />
-{:else if tab === 'telebot'}
-  <AdminTelebot />
-{:else if tab === 'proxy'}
-  <AdminProxy />
+{#if !$session.is_admin}
+  <div class="card">
+    {#if $session.authenticated}
+      Раздел доступен только администратору.
+    {:else}
+      Нужно войти, чтобы открыть админку.
+    {/if}
+  </div>
 {:else}
-  <div class="card">Неизвестная вкладка</div>
+  <div class="tabs">
+    {#each tabs as [name, label]}
+      <button class:current={tab === name} onclick={() => go(name)}>{label}</button>
+    {/each}
+  </div>
+
+  {#if tab === 'settings'}
+    <AdminSettings />
+  {:else if tab === 'books'}
+    <AdminBooks />
+  {:else if tab === 'catalog'}
+    <AdminCatalog />
+  {:else if tab === 'users'}
+    <AdminUsers />
+  {:else if tab === 'torrent'}
+    <AdminTorrent />
+  {:else if tab === 'telebot'}
+    <AdminTelebot />
+  {:else if tab === 'proxy'}
+    <AdminProxy />
+  {:else}
+    <div class="card">Неизвестная вкладка</div>
+  {/if}
 {/if}
 
 <style>

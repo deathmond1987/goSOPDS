@@ -8,6 +8,8 @@
   let btItems = $state([])
   let btValues = $state({})
   let error = $state('')
+  let pollError = $state('')
+  let loadToken = 0
   let msg = $state('')
   let busy = $state(false)
   let toast = $state('')
@@ -48,12 +50,14 @@
   )
 
   async function load() {
+    const t = ++loadToken
     try {
       const [d, s, bt] = await Promise.all([
         api.adminTorrentStatus(),
         api.adminSettings(),
         api.adminBooktrackerStatus(),
       ])
+      if (t !== loadToken) return
       status = d
       btStatus = bt
       items = s.items.filter((it) => it.key.startsWith('GOSOPDS_TORRENT_'))
@@ -65,8 +69,11 @@
       for (const it of btItems) bv[it.key] = it.value
       btValues = bv
       error = ''
+      pollError = ''
     } catch (e) {
-      error = e.message
+      if (t !== loadToken) return
+      if (status) pollError = e.message
+      else error = e.message
     }
   }
 
@@ -202,6 +209,10 @@
 {:else}
   {#if msg}
     <p class="muted">{msg}</p>
+  {/if}
+
+  {#if pollError}
+    <p class="err">Опрос обновился с ошибкой: {pollError}</p>
   {/if}
 
   {#if toast}

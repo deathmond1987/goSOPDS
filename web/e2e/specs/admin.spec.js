@@ -1,5 +1,30 @@
 import { test, expect } from '@playwright/test'
-import { login } from './helpers.js'
+import { login, logout } from './helpers.js'
+
+test('не-админ не видит «Админку» и получает отказ на /admin', async ({ page }) => {
+  await login(page)
+  const nav = page.getByRole('navigation')
+  await expect(nav.getByRole('link', { name: 'Админка' })).toBeVisible()
+
+  const created = await page.request.post('/api/admin/users', {
+    data: { username: 'e2e_reader', password: 'secret1234', is_admin: false },
+  })
+  expect(created.ok()).toBe(true)
+
+  await logout(page)
+  await login(page, 'e2e_reader', 'secret1234')
+  await expect(nav.getByRole('link', { name: 'Полка' })).toBeVisible()
+  await expect(nav.getByRole('link', { name: 'Админка' })).toHaveCount(0)
+
+  await page.goto('/admin')
+  await expect(page.locator('main')).toContainText('Раздел доступен только администратору')
+  await expect(page.getByRole('button', { name: 'Настройки', exact: true })).toHaveCount(0)
+
+  await logout(page)
+  await login(page)
+  const removed = await page.request.delete('/api/admin/users/e2e_reader')
+  expect(removed.ok()).toBe(true)
+})
 
 test('вкладки админки переключаются', async ({ page }) => {
   await login(page)

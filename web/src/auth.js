@@ -14,8 +14,11 @@ export async function refreshSession() {
 }
 
 export async function login(username, password) {
-  await api.login({ username, password })
-  await refreshSession()
+  const d = await api.login({ username, password })
+  if (!d || !d.username) {
+    throw new Error('Сервер не подтвердил вход — обновите страницу')
+  }
+  session.set({ authenticated: true, username: d.username, is_admin: !!d.is_admin })
 }
 
 export async function logout() {

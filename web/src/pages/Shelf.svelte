@@ -47,6 +47,12 @@
       error = e.message
     }
   }
+
+  function fmtReadTime(v) {
+    if (!v) return '—'
+    const d = new Date(v)
+    return Number.isNaN(d.getTime()) ? v : d.toLocaleString()
+  }
 </script>
 
 <h1>Полка</h1>
@@ -72,7 +78,7 @@
           <div class="meta">
             <div class="title"><Link href={`/book/${b.uid}`}>{b.title}</Link></div>
             <div class="sub">{b.authors.join(', ')}</div>
-            <div class="sub muted">Добавлено: {b.readtime || '—'}</div>
+            <div class="sub muted">Добавлено: {fmtReadTime(b.readtime)}</div>
             <div class="links">
               <a href={b.links.download0}>Скачать</a>
               <button onclick={() => removeBook(b.uid)}>Убрать с полки</button>

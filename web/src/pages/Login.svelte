@@ -9,9 +9,23 @@
   let error = $state('')
   let busy = $state(false)
 
+  // next принимает только внутренний путь того же origin: «//host» и «/\host»
+  // — кросс-домены, history.pushState на них бросает SecurityError.
+  function target() {
+    const next = params.next
+    if (typeof next !== 'string' || !next.startsWith('/')) return '/shelf'
+    try {
+      const url = new URL(next, location.origin)
+      if (url.origin !== location.origin) return '/shelf'
+      return url.pathname + url.search + url.hash
+    } catch {
+      return '/shelf'
+    }
+  }
+
   $effect(() => {
     if ($session.authenticated) {
-      navigate(params.next || '/shelf')
+      navigate(target())
     }
   })
 
@@ -21,7 +35,7 @@
     busy = true
     try {
       await login(username, password)
-      navigate(params.next || '/shelf')
+      navigate(target())
     } catch (err) {
       error = err.message
     } finally {

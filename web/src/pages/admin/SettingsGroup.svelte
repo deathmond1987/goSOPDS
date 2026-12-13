@@ -7,6 +7,10 @@
   let msg = $state('')
 
   async function save(it) {
+    if (it.secret && !String(it.value ?? '').trim()) {
+      msg = `Значение ${it.key} скрыто: введите новое или нажмите «Сброс»`
+      return
+    }
     busy = true
     msg = ''
     try {
@@ -71,6 +75,14 @@
             </select>
           {:else if it.type === 'int'}
             <input type="number" bind:value={it.value} disabled={busy} />
+          {:else if it.secret}
+            <input
+              type="password"
+              size="40"
+              bind:value={it.value}
+              placeholder={it.modified ? 'задан (скрыт)' : 'не задан'}
+              disabled={busy}
+            />
           {:else}
             <input type="text" size="40" bind:value={it.value} disabled={busy} />
           {/if}
