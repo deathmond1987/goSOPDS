@@ -229,3 +229,19 @@ test('кнопки «Правка» и «Удалить» в строке кни
   expect(Math.abs(a.width - b.width)).toBeLessThanOrEqual(1)
   expect(Math.abs(a.height - b.height)).toBeLessThanOrEqual(1)
 })
+
+test('вкладки «Настройки», «Телеграм-бот» и «Прокси» оформлены одинаково: карточка с заголовком', async ({ page }) => {
+  await login(page)
+  for (const [tab, heading] of [
+    ['settings', 'Общие настройки'],
+    ['telebot', 'Настройки Telegram-бота'],
+    ['proxy', 'Прокси'],
+  ]) {
+    await page.goto(`/admin?tab=${tab}`)
+    const card = page
+      .locator('main .card')
+      .filter({ has: page.getByRole('heading', { level: 2, name: heading }) })
+    await expect(card, tab).toHaveCount(1)
+    await expect(card.locator('table.grid'), tab).toHaveCount(1)
+  }
+})

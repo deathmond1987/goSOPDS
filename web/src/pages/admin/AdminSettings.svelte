@@ -34,6 +34,13 @@
 {:else if !items.length}
   <div class="card">Загрузка...</div>
 {:else}
-  <p class="muted">Настройки Telegram-бота, torrent, прокси и слежения за booktracker вынесены на отдельные вкладки.</p>
-  <SettingsGroup {items} onChanged={load} />
+  <div class="card">
+    <h2>Общие настройки</h2>
+    <p class="muted">Настройки Telegram-бота, torrent, прокси и слежения за booktracker вынесены на отдельные вкладки.</p>
+    <SettingsGroup {items} onChanged={load} />
+  </div>
 {/if}
+
+<style>
+  h2 { margin-top: 0; }
+</style>
