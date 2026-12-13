@@ -14,6 +14,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"gosopds/internal/auth"
 	"gosopds/internal/config"
 	"gosopds/internal/covers"
 	"gosopds/internal/store"
@@ -404,5 +405,38 @@ func TestConvertFailures(t *testing.T) {
 	}
 	if w := doGet(t, srv, "/opds/v2/convert/99/epub/"); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown uid code = %d", w.Code)
+	}
+}
+
+func TestDeliveryRejectsUnavailableBook(t *testing.T) {
+	st, srv := seedDelivery(t)
+	setSetting(t, st, "GOSOPDS_AUTH", "true")
+	setSetting(t, st, "GOSOPDS_FB2TOEPUB", "/bin/false")
+	if _, err := auth.EnsureUser(st, "reader", "secret1", false); err != nil {
+		t.Fatal(err)
+	}
+	err := st.Update(func(tx *bolt.Tx) error {
+		b, ok := store.GetBook(tx, 1)
+		if !ok {
+			t.Fatal("book 1 missing")
+		}
+		b.Avail = 0
+		return store.PutBook(tx, b)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr := map[string]string{"Authorization": basicHeader("reader:secret1")}
+	if w := doReqAuth(t, srv, "GET", "/opds/v2/download/1/0/", hdr, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("download code = %d", w.Code)
+	}
+	if _, ok := auth.ShelfGet(st, "reader", 1); ok {
+		t.Fatal("shelf polluted by unavailable book on download")
+	}
+	if w := doReqAuth(t, srv, "GET", "/opds/v2/convert/1/epub/", hdr, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("convert code = %d", w.Code)
+	}
+	if _, ok := auth.ShelfGet(st, "reader", 1); ok {
+		t.Fatal("shelf polluted by unavailable book on convert")
 	}
 }

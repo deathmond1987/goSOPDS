@@ -246,7 +246,7 @@ func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, f *os.F
 
 func (s *Server) downloadHandler(w http.ResponseWriter, r *http.Request, uid uint64, flag string) {
 	b, found := s.getBook(uid)
-	if !found {
+	if !found || b.Avail == 0 {
 		http.NotFound(w, r)
 		return
 	}
@@ -296,7 +296,7 @@ func (s *Server) convertHandler(w http.ResponseWriter, r *http.Request, uid uint
 		return
 	}
 	b, found := s.getBook(uid)
-	if !found {
+	if !found || b.Avail == 0 {
 		http.NotFound(w, r)
 		return
 	}
