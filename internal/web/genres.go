@@ -55,6 +55,9 @@ func (s *Server) handleGenres(w http.ResponseWriter, r *http.Request) {
 	if section == "" {
 		counts := map[string]int{}
 		for _, g := range rows {
+			if g.rec.Section == "" {
+				continue
+			}
 			counts[g.rec.Section] += g.cnt
 		}
 		for sec, cnt := range counts {

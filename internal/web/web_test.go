@@ -998,3 +998,22 @@ func TestInfoVersionSingleSource(t *testing.T) {
 		t.Fatalf("info subtitle = %q", info.Subtitle)
 	}
 }
+
+func TestGenresSkipsEmptySection(t *testing.T) {
+	st, srv := seedStore(t)
+	err := st.Update(func(tx *bolt.Tx) error {
+		raw, _ := json.Marshal(store.GenreRec{Genre: "Прочее"})
+		if err := tx.Bucket([]byte("genres")).Put([]byte("prochee"), raw); err != nil {
+			return err
+		}
+		return tx.Bucket([]byte("genre_books")).Put([]byte("prochee\x00"+string(store.UIDKey(1))), []byte{})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resp genresResponse
+	decode(t, doGet(t, srv, "/api/genres"), &resp)
+	if resp.Total != 1 || resp.Items[0].Section != "Художественная" || resp.Items[0].BookCount != 3 {
+		t.Fatalf("sections with uncategorized genre: %+v", resp)
+	}
+}
