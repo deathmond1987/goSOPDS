@@ -69,6 +69,7 @@ func (s *Server) peopleHandler(w http.ResponseWriter, r *http.Request, bucket, m
 		cnt  int
 	}
 	var hits []hit
+	var total, pages, start, end int
 	_ = s.st.View(func(tx *bolt.Tx) error {
 		c := tx.Bucket([]byte(bucket)).Cursor()
 		for k, v := c.First(); k != nil; k, v = c.Next() {
@@ -94,29 +95,32 @@ func (s *Server) peopleHandler(w http.ResponseWriter, r *http.Request, bucket, m
 			if qUp != "" && !search.MatchKind(kind, st, qUp) {
 				continue
 			}
-			hits = append(hits, hit{name: name, lang: lang, st: st, cnt: search.CountLive(tx, m2mb, name)})
+			hits = append(hits, hit{name: name, lang: lang, st: st})
+		}
+		sort.Slice(hits, func(i, j int) bool {
+			if hits[i].st != hits[j].st {
+				return hits[i].st < hits[j].st
+			}
+			return hits[i].name < hits[j].name
+		})
+		total = len(hits)
+		pages = (total + limit - 1) / limit
+		if pages > 0 && page > pages {
+			page = pages
+		}
+		start = (page - 1) * limit
+		end = start + limit
+		if start > total {
+			start = total
+		}
+		if end > total {
+			end = total
+		}
+		for i := start; i < end; i++ {
+			hits[i].cnt = search.CountLive(tx, m2mb, hits[i].name)
 		}
 		return nil
 	})
-	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].st != hits[j].st {
-			return hits[i].st < hits[j].st
-		}
-		return hits[i].name < hits[j].name
-	})
-	total := len(hits)
-	pages := (total + limit - 1) / limit
-	if pages > 0 && page > pages {
-		page = pages
-	}
-	start := (page - 1) * limit
-	end := start + limit
-	if start > total {
-		start = total
-	}
-	if end > total {
-		end = total
-	}
 	resp := peopleResponse{
 		Searchtype: typ, Searchterms: terms, Page: page, Limit: limit,
 		Total: total, Pages: pages, Items: []personItem{},

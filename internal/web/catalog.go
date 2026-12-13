@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -98,13 +99,23 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 			return errCatNotFound
 		}
 		c := tx.Bucket([]byte("catalog")).Cursor()
-		for k, v := c.First(); k != nil; k, v = c.Next() {
+		addChild := func(v []byte) {
 			var n store.CatalogNode
 			if json.Unmarshal(v, &n) != nil {
-				continue
+				return
 			}
 			if n.Parent == cat && n.Path != cat {
 				children = append(children, catalogNodeItem{n.Path, nameOrPath(n), n.Parent, n.CatType, n.Size})
+			}
+		}
+		if cat == "." {
+			for k, v := c.First(); k != nil; k, v = c.Next() {
+				addChild(v)
+			}
+		} else {
+			prefix := []byte(cat + "/")
+			for k, v := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, v = c.Next() {
+				addChild(v)
 			}
 		}
 		sort.Slice(children, func(i, j int) bool { return children[i].Name < children[j].Name })

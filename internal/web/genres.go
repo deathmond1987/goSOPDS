@@ -45,6 +45,9 @@ func (s *Server) handleGenres(w http.ResponseWriter, r *http.Request) {
 			if rec.Genre == "" {
 				rec.Genre = slug
 			}
+			if section != "" && rec.Section != section {
+				continue
+			}
 			rows = append(rows, genreRow{slug: slug, rec: rec, cnt: search.CountLive(tx, "genre_books", slug)})
 		}
 		return nil

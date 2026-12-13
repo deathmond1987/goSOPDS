@@ -892,3 +892,57 @@ func TestSessionCookieSecureFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadWebSettingsAppliesAllKeys(t *testing.T) {
+	st, _ := seedStore(t)
+	set := loadWebSettings(st)
+	if set.title != "HomeLib" || set.maxItems != 60 || set.splitItems != 300 || !set.doublesHide {
+		t.Fatalf("defaults: %+v", set)
+	}
+	if set.fb2toepubPath != "" || set.fb2tomobiPath != "" {
+		t.Fatalf("defaults paths: %+v", set)
+	}
+	put := func(key, value string) {
+		t.Helper()
+		raw, _ := json.Marshal(store.Setting{Value: value, UpdateTime: store.NowRFC3339()})
+		if err := st.Update(func(tx *bolt.Tx) error {
+			return tx.Bucket([]byte("settings")).Put([]byte(key), raw)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("GOSOPDS_TITLE", "Моя библиотека")
+	put("GOSOPDS_SUBTITLE", "личная коллекция")
+	put("GOSOPDS_MAXITEMS", "25")
+	put("GOSOPDS_SPLITITEMS", "100")
+	put("GOSOPDS_DOUBLES_HIDE", "0")
+	put("GOSOPDS_FB2TOEPUB", "/opt/fb2toepub.sh")
+	put("GOSOPDS_FB2TOMOBI", "/opt/fb2tomobi.sh")
+	set = loadWebSettings(st)
+	if set.title != "Моя библиотека" || set.subtitle != "личная коллекция" ||
+		set.maxItems != 25 || set.splitItems != 100 || set.doublesHide ||
+		set.fb2toepubPath != "/opt/fb2toepub.sh" || set.fb2tomobiPath != "/opt/fb2tomobi.sh" {
+		t.Fatalf("overrides: %+v", set)
+	}
+	put("GOSOPDS_MAXITEMS", "-5")
+	set = loadWebSettings(st)
+	if set.maxItems != 60 {
+		t.Fatalf("invalid maxitems falls back to default: %+v", set)
+	}
+}
+
+func TestPeoplePaginationKeepsCounts(t *testing.T) {
+	_, srv := seedStore(t)
+	var ar peopleResponse
+	decode(t, doGet(t, srv, "/api/authors?limit=2&page=3"), &ar)
+	if ar.Total != 5 || ar.Pages != 3 || ar.Page != 3 || ar.Limit != 2 {
+		t.Fatalf("pagination meta: %+v", ar)
+	}
+	if len(ar.Items) != 1 || ar.Items[0].Name != "Толстой Л" || ar.Items[0].BookCount != 2 {
+		t.Fatalf("page items: %+v", ar.Items)
+	}
+	decode(t, doGet(t, srv, "/api/authors?limit=2&page=99"), &ar)
+	if ar.Page != 3 || len(ar.Items) != 1 || ar.Items[0].Name != "Толстой Л" {
+		t.Fatalf("page clamp: %+v", ar)
+	}
+}
