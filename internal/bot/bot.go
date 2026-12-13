@@ -38,6 +38,7 @@ type Bot struct {
 	openBotWarned bool
 	mu            sync.Mutex
 	offset        int
+	offsetLoaded  bool
 	processing    map[string]bool
 }
 
@@ -104,6 +105,7 @@ func (b *Bot) warnOpenBot(bs botSettings) {
 }
 
 func (b *Bot) Poll(ctx context.Context) error {
+	b.initOffset()
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -160,6 +162,9 @@ func (b *Bot) Poll(ctx context.Context) error {
 			b.setOffset(u.UpdateID + 1)
 			b.handleUpdateSafe(ctx, api, bs, u)
 		}
+		if len(updates) > 0 {
+			b.saveOffset()
+		}
 		if len(updates) == 0 {
 			select {
 			case <-ctx.Done():
@@ -182,6 +187,58 @@ func (b *Bot) setOffset(v int) {
 	if v > b.offset {
 		b.offset = v
 	}
+}
+
+func (b *Bot) initOffset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.offsetLoaded {
+		return
+	}
+	b.offsetLoaded = true
+	if v := loadUpdateOffset(b.st); v > b.offset {
+		b.offset = v
+	}
+}
+
+func (b *Bot) saveOffset() {
+	b.mu.Lock()
+	v := b.offset
+	b.mu.Unlock()
+	if err := saveUpdateOffset(b.st, v); err != nil {
+		log.Printf("gosopds: telebot failed to persist update offset: %v", err)
+	}
+}
+
+func saveUpdateOffset(st *store.Store, offset int) error {
+	return st.Update(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket([]byte("tgstate"))
+		if bucket == nil {
+			return nil
+		}
+		return bucket.Put([]byte("update_offset"), []byte(strconv.Itoa(offset)))
+	})
+}
+
+func loadUpdateOffset(st *store.Store) int {
+	var offset int
+	_ = st.View(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket([]byte("tgstate"))
+		if bucket == nil {
+			return nil
+		}
+		raw := bucket.Get([]byte("update_offset"))
+		if len(raw) == 0 {
+			return nil
+		}
+		v, err := strconv.Atoi(string(raw))
+		if err != nil {
+			return nil
+		}
+		offset = v
+		return nil
+	})
+	return offset
 }
 
 func (b *Bot) syncFormatter(bs botSettings) {

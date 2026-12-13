@@ -55,6 +55,7 @@ var Buckets = [][]byte{
 	[]byte("sessions"),
 	[]byte("torrent"),
 	[]byte("tgchats"),
+	[]byte("tgstate"),
 }
 
 const (

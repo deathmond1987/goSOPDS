@@ -90,7 +90,14 @@ func newFakeTelegram(t *testing.T) *fakeTelegram {
 		case "getMe":
 			fmt.Fprint(w, `{"ok":true,"result":{"id":42,"username":"testbot","first_name":"Test"}}`)
 		case "getUpdates":
-			raw, _ := json.Marshal(updates)
+			offset, _ := strconv.Atoi(call.Params["offset"])
+			pending := make([]tgUpdate, 0, len(updates))
+			for _, u := range updates {
+				if u.UpdateID >= offset {
+					pending = append(pending, u)
+				}
+			}
+			raw, _ := json.Marshal(pending)
 			fmt.Fprintf(w, `{"ok":true,"result":%s}`, raw)
 		default:
 			chatID, _ := strconv.ParseInt(call.Params["chat_id"], 10, 64)
