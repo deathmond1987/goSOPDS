@@ -17,7 +17,8 @@ import (
 var clearBuckets = []string{
 	"catalog", "books", "uidmap", "cat_books",
 	"author_books", "genre_books", "series_books",
-	"authors", "genres", "series", "lookup", "counter",
+	"authors", "authors_upper", "genres", "series", "series_upper",
+	"lookup", "counter",
 	"inp_stamps", "covers", "shelves",
 }
 
@@ -87,7 +88,7 @@ func clear(st *store.Store) error {
 		meta := tx.Bucket([]byte("meta"))
 		meta.Put([]byte("next_uid"), []byte("1"))
 		meta.Delete([]byte("last_scan"))
-		return nil
+		return store.RebuildNameIndex(tx)
 	})
 }
 

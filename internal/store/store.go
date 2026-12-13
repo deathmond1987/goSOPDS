@@ -8,12 +8,22 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
 
 const SchemaVersion = 2
+
+const NameIndexVersion = 1
+
+const nameIndexKey = "name_index"
+
+var nameIndexes = [][2]string{
+	{"authors", "authors_upper"},
+	{"series", "series_upper"},
+}
 
 var Buckets = [][]byte{
 	[]byte("meta"),
@@ -25,8 +35,10 @@ var Buckets = [][]byte{
 	[]byte("genre_books"),
 	[]byte("series_books"),
 	[]byte("authors"),
+	[]byte("authors_upper"),
 	[]byte("genres"),
 	[]byte("series"),
+	[]byte("series_upper"),
 	[]byte("lookup"),
 	[]byte("counter"),
 	[]byte("settings"),
@@ -139,15 +151,24 @@ func Open(path string) (*Store, error) {
 		}
 		meta := tx.Bucket([]byte("meta"))
 		ver := meta.Get([]byte("schema_version"))
-		if ver == nil {
-			return meta.Put([]byte("schema_version"), []byte(strconv.Itoa(SchemaVersion)))
+		switch {
+		case ver == nil:
+			if err := meta.Put([]byte("schema_version"), []byte(strconv.Itoa(SchemaVersion))); err != nil {
+				return err
+			}
+		default:
+			stored, verr := strconv.Atoi(string(ver))
+			if verr != nil || stored > SchemaVersion {
+				return fmt.Errorf("schema version mismatch: file=%s code=%d", ver, SchemaVersion)
+			}
+			if stored < SchemaVersion {
+				if err := meta.Put([]byte("schema_version"), []byte(strconv.Itoa(SchemaVersion))); err != nil {
+					return err
+				}
+			}
 		}
-		stored, verr := strconv.Atoi(string(ver))
-		if verr != nil || stored > SchemaVersion {
-			return fmt.Errorf("schema version mismatch: file=%s code=%d", ver, SchemaVersion)
-		}
-		if stored < SchemaVersion {
-			return meta.Put([]byte("schema_version"), []byte(strconv.Itoa(SchemaVersion)))
+		if !nameIndexUpToDate(tx) {
+			return RebuildNameIndex(tx)
 		}
 		return nil
 	})
@@ -356,6 +377,88 @@ func PutCounter(tx *bolt.Tx, name string, value int64) error {
 
 func Count(tx *bolt.Tx, bucket string) int {
 	return tx.Bucket([]byte(bucket)).Stats().KeyN
+}
+
+// NameUpper returns the upper-case facet key of a name, truncated to 128 runes.
+func NameUpper(s string) string {
+	rs := []rune(strings.ToUpper(s))
+	if len(rs) > 128 {
+		rs = rs[:128]
+	}
+	return string(rs)
+}
+
+func nameIndexEntryKey(name string) []byte {
+	return []byte(NameUpper(name) + "\x00" + name)
+}
+
+// PutNameIndexEntry adds one name to an upper-case name index bucket.
+func PutNameIndexEntry(tx *bolt.Tx, upperBucket, name string) error {
+	b, err := tx.CreateBucketIfNotExists([]byte(upperBucket))
+	if err != nil {
+		return err
+	}
+	return b.Put(nameIndexEntryKey(name), []byte{})
+}
+
+// PutAuthor stores an author record when absent and keeps the name index in sync.
+func PutAuthor(tx *bolt.Tx, name string, rec AuthorRec) error {
+	if err := PutNameIndexEntry(tx, "authors_upper", name); err != nil {
+		return err
+	}
+	b := tx.Bucket([]byte("authors"))
+	if b.Get([]byte(name)) != nil {
+		return nil
+	}
+	return b.Put([]byte(name), mustJSON(rec))
+}
+
+// PutSeries stores a series record when absent and keeps the name index in sync.
+func PutSeries(tx *bolt.Tx, name string, rec SeriesRec) error {
+	if err := PutNameIndexEntry(tx, "series_upper", name); err != nil {
+		return err
+	}
+	b := tx.Bucket([]byte("series"))
+	if b.Get([]byte(name)) != nil {
+		return nil
+	}
+	return b.Put([]byte(name), mustJSON(rec))
+}
+
+// RebuildNameIndex repopulates both upper-case name indexes from their sources.
+func RebuildNameIndex(tx *bolt.Tx) error {
+	for _, pair := range nameIndexes {
+		if err := tx.DeleteBucket([]byte(pair[1])); err != nil && err != bolt.ErrBucketNotFound {
+			return err
+		}
+		ub, err := tx.CreateBucketIfNotExists([]byte(pair[1]))
+		if err != nil {
+			return err
+		}
+		c := tx.Bucket([]byte(pair[0])).Cursor()
+		for k, _ := c.First(); k != nil; k, _ = c.Next() {
+			if len(k) == 0 {
+				continue
+			}
+			if err := ub.Put(nameIndexEntryKey(string(k)), []byte{}); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Bucket([]byte("meta")).Put([]byte(nameIndexKey), []byte(strconv.Itoa(NameIndexVersion)))
+}
+
+func nameIndexUpToDate(tx *bolt.Tx) bool {
+	meta := tx.Bucket([]byte("meta"))
+	if string(meta.Get([]byte(nameIndexKey))) != strconv.Itoa(NameIndexVersion) {
+		return false
+	}
+	for _, pair := range nameIndexes {
+		if Count(tx, pair[0]) != Count(tx, pair[1]) {
+			return false
+		}
+	}
+	return true
 }
 
 func NowRFC3339() string { return time.Now().UTC().Format(time.RFC3339) }

@@ -19,15 +19,38 @@ import (
 )
 
 func catalogChildren(tx *bolt.Tx, parent string) []store.CatalogNode {
+	b := tx.Bucket([]byte("catalog"))
+	if b == nil {
+		return nil
+	}
 	var out []store.CatalogNode
-	c := tx.Bucket([]byte("catalog")).Cursor()
-	for k, v := c.First(); k != nil; k, v = c.Next() {
-		var n store.CatalogNode
-		if json.Unmarshal(v, &n) != nil {
-			continue
+	c := b.Cursor()
+	if parent == "" || parent == "." {
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			if bytes.Contains(k, []byte("/")) {
+				continue
+			}
+			var n store.CatalogNode
+			if json.Unmarshal(v, &n) != nil {
+				continue
+			}
+			if n.Parent == parent {
+				out = append(out, n)
+			}
 		}
-		if n.Parent == parent {
-			out = append(out, n)
+	} else {
+		prefix := []byte(parent + "/")
+		for k, v := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, v = c.Next() {
+			if bytes.Contains(k[len(prefix):], []byte("/")) {
+				continue
+			}
+			var n store.CatalogNode
+			if json.Unmarshal(v, &n) != nil {
+				continue
+			}
+			if n.Parent == parent {
+				out = append(out, n)
+			}
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -385,17 +408,58 @@ func sortFacetGroups(counts map[string]int) []search.FacetGroup {
 	return out
 }
 
-func facetGroupKeys(tx *bolt.Tx, bucket string, langCode int, chars string, nameOf func([]byte) string) []search.FacetGroup {
+func facetGroupKeys(tx *bolt.Tx, bucket, upperBucket string, langCode int, chars string) []search.FacetGroup {
 	l := len([]rune(chars)) + 1
 	q := strings.ToUpper(chars)
 	counts := map[string]int{}
-	c := tx.Bucket([]byte(bucket)).Cursor()
-	for k, v := c.First(); k != nil; k, v = c.Next() {
-		name := nameOf(k)
+	src := tx.Bucket([]byte(bucket))
+	ub := tx.Bucket([]byte(upperBucket))
+	if src == nil || ub == nil || store.Count(tx, bucket) != store.Count(tx, upperBucket) {
+		return facetGroupKeysScan(tx, bucket, langCode, chars, counts, l)
+	}
+	c := ub.Cursor()
+	prefix := []byte(q)
+	for k, _ := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, _ = c.Next() {
+		i := bytes.IndexByte(k, 0)
+		if i < 0 {
+			continue
+		}
+		name := string(k[i+1:])
 		if name == "" {
 			continue
 		}
-		st := upperCap(name, 128)
+		st := store.NameUpper(name)
+		if !strings.HasPrefix(st, q) {
+			continue
+		}
+		if langCode != 0 {
+			var rec struct {
+				LangCode int `json:"lang_code"`
+			}
+			raw := src.Get([]byte(name))
+			if raw == nil || json.Unmarshal(raw, &rec) != nil || rec.LangCode != langCode {
+				continue
+			}
+		}
+		rs := []rune(st)
+		end := l
+		if end > len(rs) {
+			end = len(rs)
+		}
+		counts[string(rs[:end])]++
+	}
+	return sortFacetGroups(counts)
+}
+
+func facetGroupKeysScan(tx *bolt.Tx, bucket string, langCode int, chars string, counts map[string]int, l int) []search.FacetGroup {
+	q := strings.ToUpper(chars)
+	c := tx.Bucket([]byte(bucket)).Cursor()
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		name := string(k)
+		if name == "" {
+			continue
+		}
+		st := store.NameUpper(name)
 		if !strings.HasPrefix(st, q) {
 			continue
 		}
@@ -418,11 +482,11 @@ func facetGroupKeys(tx *bolt.Tx, bucket string, langCode int, chars string, name
 }
 
 func AuthorFacetGroups(tx *bolt.Tx, langCode int, chars string) []search.FacetGroup {
-	return facetGroupKeys(tx, "authors", langCode, chars, func(k []byte) string { return string(k) })
+	return facetGroupKeys(tx, "authors", "authors_upper", langCode, chars)
 }
 
 func SeriesFacetGroups(tx *bolt.Tx, langCode int, chars string) []search.FacetGroup {
-	return facetGroupKeys(tx, "series", langCode, chars, func(k []byte) string { return string(k) })
+	return facetGroupKeys(tx, "series", "series_upper", langCode, chars)
 }
 
 func (s *Server) searchTypesFeed(w http.ResponseWriter, r *http.Request, terms string) {
@@ -529,14 +593,6 @@ type seriesHit struct {
 	st  string
 }
 
-func upperCap(s string, n int) string {
-	rs := []rune(strings.ToUpper(s))
-	if len(rs) > n {
-		rs = rs[:n]
-	}
-	return string(rs)
-}
-
 func (s *Server) searchAuthorsFeed(w http.ResponseWriter, r *http.Request, typ, terms string, page int) {
 	cfg := s.settings()
 	q := strings.ToUpper(terms)
@@ -552,7 +608,7 @@ func (s *Server) searchAuthorsFeed(w http.ResponseWriter, r *http.Request, typ, 
 			if json.Unmarshal(v, &rec) != nil {
 				continue
 			}
-			st := upperCap(rec.Name, 128)
+			st := store.NameUpper(rec.Name)
 			if searchMatch(kind, st, q) {
 				hits = append(hits, authorHit{name: rec.Name, st: st})
 			}
@@ -628,7 +684,7 @@ func (s *Server) searchSeriesFeed(w http.ResponseWriter, r *http.Request, typ, t
 				for _, sr := range b.Series {
 					if !seen[sr.Ser] {
 						seen[sr.Ser] = true
-						hits = append(hits, seriesHit{ser: sr.Ser, st: upperCap(sr.Ser, 128)})
+						hits = append(hits, seriesHit{ser: sr.Ser, st: store.NameUpper(sr.Ser)})
 					}
 				}
 			}
@@ -650,7 +706,7 @@ func (s *Server) searchSeriesFeed(w http.ResponseWriter, r *http.Request, typ, t
 			if json.Unmarshal(v, &rec) != nil {
 				continue
 			}
-			st := upperCap(rec.Ser, 128)
+			st := store.NameUpper(rec.Ser)
 			if searchMatch(kind, st, q) {
 				hits = append(hits, seriesHit{ser: rec.Ser, st: st})
 			}
@@ -708,6 +764,9 @@ func (s *Server) genresSections(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(v, &rec) != nil {
 				continue
 			}
+			if rec.Section == "" {
+				continue
+			}
 			n := search.CountLive(tx, "genre_books", string(k))
 			if n > 0 {
 				counts[rec.Section] += n
@@ -747,7 +806,7 @@ func (s *Server) genresSubsections(w http.ResponseWriter, r *http.Request, secti
 			if json.Unmarshal(v, &rec) != nil {
 				continue
 			}
-			if rec.Section != section {
+			if rec.Section == "" || rec.Section != section {
 				continue
 			}
 			n := search.CountLive(tx, "genre_books", string(k))

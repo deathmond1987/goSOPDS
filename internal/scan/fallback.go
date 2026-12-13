@@ -350,12 +350,9 @@ func (s *Scanner) applyFallbackBook(tx *bolt.Tx, catalog string, catType int, fb
 	if err := tx.Bucket([]byte("cat_books")).Put([]byte(catalog+"\x00"+uidKeyStr), []byte{}); err != nil {
 		return err
 	}
-	ab := tx.Bucket([]byte("authors"))
 	for _, a := range fb.Authors {
-		if ab.Get([]byte(a)) == nil {
-			if err := ab.Put([]byte(a), toJSON(store.AuthorRec{Name: a, LangCode: langCode(a)})); err != nil {
-				return err
-			}
+		if err := store.PutAuthor(tx, a, store.AuthorRec{Name: a, LangCode: langCode(a)}); err != nil {
+			return err
 		}
 		if err := tx.Bucket([]byte("author_books")).Put([]byte(a+"\x00"+uidKeyStr), []byte{}); err != nil {
 			return err
@@ -378,13 +375,10 @@ func (s *Scanner) applyFallbackBook(tx *bolt.Tx, catalog string, catType int, fb
 			return err
 		}
 	}
-	sb := tx.Bucket([]byte("series"))
 	if fb.HasSeries && fb.SeriesTitle != "" {
 		sn := fb.SeriesTitle
-		if sb.Get([]byte(sn)) == nil {
-			if err := sb.Put([]byte(sn), toJSON(store.SeriesRec{Ser: sn, LangCode: langCode(sn)})); err != nil {
-				return err
-			}
+		if err := store.PutSeries(tx, sn, store.SeriesRec{Ser: sn, LangCode: langCode(sn)}); err != nil {
+			return err
 		}
 		if err := tx.Bucket([]byte("series_books")).Put([]byte(sn+"\x00"+uidKeyStr), []byte(strconv.Itoa(fb.SeriesIndex))); err != nil {
 			return err

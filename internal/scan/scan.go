@@ -922,13 +922,10 @@ func (s *Scanner) applyItem(tx *bolt.Tx, entryRel string, item importItem, scanI
 	if err := tx.Bucket([]byte("cat_books")).Put([]byte(zipPath+"\x00"+uidKeyStr), []byte{}); err != nil {
 		return err
 	}
-	ab := tx.Bucket([]byte("authors"))
 	for _, a := range item.Rec.Authors {
 		name := strings.ReplaceAll(a, ",", " ")
-		if ab.Get([]byte(name)) == nil {
-			if err := ab.Put([]byte(name), toJSON(store.AuthorRec{Name: name, LangCode: langCode(name)})); err != nil {
-				return err
-			}
+		if err := store.PutAuthor(tx, name, store.AuthorRec{Name: name, LangCode: langCode(name)}); err != nil {
+			return err
 		}
 		if err := tx.Bucket([]byte("author_books")).Put([]byte(name+"\x00"+uidKeyStr), []byte{}); err != nil {
 			return err
@@ -952,13 +949,10 @@ func (s *Scanner) applyItem(tx *bolt.Tx, entryRel string, item importItem, scanI
 			return err
 		}
 	}
-	sb := tx.Bucket([]byte("series"))
 	for _, se := range item.Rec.Series {
 		sn := strings.TrimSpace(se)
-		if sb.Get([]byte(sn)) == nil {
-			if err := sb.Put([]byte(sn), toJSON(store.SeriesRec{Ser: sn, LangCode: langCode(sn)})); err != nil {
-				return err
-			}
+		if err := store.PutSeries(tx, sn, store.SeriesRec{Ser: sn, LangCode: langCode(sn)}); err != nil {
+			return err
 		}
 		if err := tx.Bucket([]byte("series_books")).Put([]byte(sn+"\x00"+uidKeyStr), []byte(strconv.Itoa(serno))); err != nil {
 			return err
