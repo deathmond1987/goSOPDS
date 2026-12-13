@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +24,66 @@ import (
 	"gosopds/internal/web"
 )
 
+var (
+	srvShutdownTimeout = 5 * time.Second
+	bgShutdownTimeout  = 20 * time.Second
+)
+
+type bgGroup struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	wg      sync.WaitGroup
+	stopped bool
+}
+
+func newBGGroup(parent context.Context) *bgGroup {
+	ctx, cancel := context.WithCancel(parent)
+	return &bgGroup{ctx: ctx, cancel: cancel}
+}
+
+func (g *bgGroup) start(fn func()) {
+	g.mu.Lock()
+	if g.stopped {
+		g.mu.Unlock()
+		return
+	}
+	g.wg.Add(1)
+	g.mu.Unlock()
+	go func() {
+		defer g.wg.Done()
+		fn()
+	}()
+}
+
+func (g *bgGroup) drain(timeout time.Duration) bool {
+	g.mu.Lock()
+	g.stopped = true
+	g.mu.Unlock()
+	g.cancel()
+	done := make(chan struct{})
+	go func() {
+		g.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+func stopBackground(g *bgGroup, cronStop func(), closeStore func() error, timeout time.Duration, log *slog.Logger) {
+	cronStop()
+	if !g.drain(timeout) {
+		log.Error("shutdown: background tasks did not finish in time", "timeout", timeout.String())
+	}
+	if err := closeStore(); err != nil {
+		log.Error("shutdown: store close failed", "error", err)
+	}
+}
+
 func Run(ctx context.Context, args []string) error {
 	cfg := config.Load()
 
@@ -30,7 +91,13 @@ func Run(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
-	defer st.Close()
+
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	bg := newBGGroup(ctx)
+	cronStop := func() {}
+	defer func() {
+		stopBackground(bg, cronStop, st.Close, bgShutdownTimeout, log)
+	}()
 
 	web.ApplyConfigOverrides(&cfg, st)
 	web.SeedConverterSettings(st)
@@ -50,8 +117,7 @@ func Run(ctx context.Context, args []string) error {
 
 	cv := covers.NewCache(st, cfg)
 
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	go search.BackfillTitles(ctx, st, log)
+	bg.start(func() { search.BackfillTitles(bg.ctx, st, log) })
 	var scanRunning atomic.Bool
 	runScan := func(source string) {
 		if !scanRunning.CompareAndSwap(false, true) {
@@ -61,7 +127,7 @@ func Run(ctx context.Context, args []string) error {
 		defer scanRunning.Store(false)
 		log.Info("scan started", "source", source)
 		s := scan.New(st, cfg, log)
-		stats, err := s.Scan(ctx)
+		stats, err := s.Scan(bg.ctx)
 		if err != nil {
 			log.Error("scan failed", "source", source, "error", err)
 			return
@@ -75,19 +141,19 @@ func Run(ctx context.Context, args []string) error {
 			"elapsed", stats.Elapsed.String())
 	}
 	if cfg.ScanStartDirectly {
-		go runScan("start_directly")
+		bg.start(func() { runScan("start_directly") })
 	}
 	if cfg.ScanWatch {
 		interval := cfg.ScanWatchInterval
 		if interval <= 0 {
 			interval = 60 * time.Second
 		}
-		go func() {
+		bg.start(func() {
 			tick := time.NewTicker(interval)
 			defer tick.Stop()
 			for {
 				select {
-				case <-ctx.Done():
+				case <-bg.ctx.Done():
 					return
 				case <-tick.C:
 					if scanRunning.Load() {
@@ -99,7 +165,7 @@ func Run(ctx context.Context, args []string) error {
 					}
 				}
 			}
-		}()
+		})
 	}
 	spec := scanCronSpec(cfg)
 	c := cron.New()
@@ -117,11 +183,17 @@ func Run(ctx context.Context, args []string) error {
 			log.Error("session purge job rejected", "error", err)
 		}
 		c.Start()
-		defer c.Stop()
+		stopped := make(chan struct{})
+		cronStop = func() { close(stopped) }
+		bg.start(func() {
+			<-stopped
+			<-c.Stop().Done()
+		})
 		log.Info("scan scheduler started", "spec", spec)
 	}
 	if cfg.TelebotEnable {
-		bot.Start(ctx, st, cv, cfg)
+		botDone := bot.Start(bg.ctx, st, cv, cfg)
+		bg.start(func() { <-botDone })
 		log.Info("telegram bot started")
 	} else {
 		log.Info("telegram bot disabled", "reason", "GOSOPDS_TELEBOT_ENABLE=false")
@@ -132,7 +204,7 @@ func Run(ctx context.Context, args []string) error {
 	opdsSrv := opds.NewServer(st, cv, cfg)
 	opdsSrv.Register(mux)
 	webSrv := web.NewServer(st, cv, cfg)
-	webSrv.SetBaseContext(ctx)
+	webSrv.SetBaseContext(bg.ctx)
 	if _, explicit := os.LookupEnv("GOSOPDS_TORRENT_MAGNET"); !explicit {
 		if err := torrent.SeedDefaultMagnet(st); err != nil {
 			log.Warn("gosopds: не удалось записать magnet по умолчанию", "error", err)
@@ -140,18 +212,23 @@ func Run(ctx context.Context, args []string) error {
 	}
 	trEngine := torrent.NewEngine(st, cfg, log)
 	trEngine.SetScanCallback(runScan)
-	go trEngine.Run(ctx)
+	bg.start(func() { trEngine.Run(bg.ctx) })
 	webSrv.SetTorrentEngine(trEngine)
 	btWatcher := booktracker.NewWatcher(st, log)
-	btWatcher.SetOnApply(func(string) { go func() { _ = trEngine.Resync(context.Background()) }() })
+	btWatcher.SetOnApply(func(string) {
+		bg.start(func() { _ = trEngine.Resync(bg.ctx) })
+	})
 	btWatcher.SetNotifier(func(text string) {
-		go func() {
+		bg.start(func() {
+			if bg.ctx.Err() != nil {
+				return
+			}
 			if errs := bot.Notify(st, cfg, text); len(errs) > 0 {
 				log.Warn("booktracker: не удалось отправить уведомление в telegram", "errors", errs)
 			}
-		}()
+		})
 	})
-	go btWatcher.Run(ctx)
+	bg.start(func() { btWatcher.Run(bg.ctx) })
 	webSrv.SetBooktrackerWatcher(btWatcher)
 	webSrv.Register(mux)
 
@@ -165,7 +242,7 @@ func Run(ctx context.Context, args []string) error {
 
 	go func() {
 		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), srvShutdownTimeout)
 		defer cancel()
 		srv.Shutdown(shutdownCtx)
 	}()

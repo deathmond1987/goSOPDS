@@ -63,8 +63,10 @@ func Run(ctx context.Context, args []string) error {
 	return b.Poll(ctx)
 }
 
-func Start(ctx context.Context, st *store.Store, cv *covers.Cache, cfg config.Config) {
+func Start(ctx context.Context, st *store.Store, cv *covers.Cache, cfg config.Config) <-chan struct{} {
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("gosopds: telebot crashed: %v", r)
@@ -74,6 +76,7 @@ func Start(ctx context.Context, st *store.Store, cv *covers.Cache, cfg config.Co
 			log.Printf("gosopds: telebot stopped: %v", err)
 		}
 	}()
+	return done
 }
 
 var botIdleInterval = 30 * time.Second
