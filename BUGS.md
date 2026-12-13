@@ -16,11 +16,12 @@
 - Механизм: файл, заменённый файлом того же размера (другое содержимое, тот же размер), считается неизменным и пропускается → изменения контента каталога теряются. Mtime в stamp есть, но нигде не сравнивается.
 - **Решение (2026-12-13): намеренно, не чинить.** Паритет as-is: `opdsdb.py` `arc_skip:112`/`inp_skip:140`/`inpx_skip:168` сравнивают только размер, и это зафиксировано в docstring'ах как намеренное поведение («размеры совпали → не менялся»). mtime-сравнение дало бы перескан контейнера при каждом копировании/rsync — дорогой churn. Замена контейнера файлом ровно того же размера — принятый теоретический риск. Мёртвое поле `Mtime` — отдельно, гигиена. Задокументировано в APP.md §4.4.
 
-### BUG-14 (Info/дизайн) — [В РАБОТЕ] `total` в web-выдаче включает дубли при включённом doublesHide
+### BUG-14 (Info/дизайн) — [won't-fix — НАМЕРЕННО] `total` в web-выдаче включает дубли при включённом doublesHide
 - Файлы: `internal/web/books.go:197-233` (комментарий «total counts available books, duplicates included»), `:149`.
 - Последствие: «страница X из Y» и Y считаются по total с дублями, а items — после свёртки → последняя страница может быть пустой (см. BUG-03). Если это on-purpose — документировать в API; иначе — баг.
+- **Решение (2026-12-13): намеренно, не чинить.** (1) «Пустая последняя страница» невозможна: `dedupePage` пагинирует по свёрнутым изданиям и клампит страницу (фикс BUG-03), закреплено `dedupe_page_test.go` (TestDedupePageNoEmptyPages/MultiPage). (2) Total с дублями — паритет as-is (`books_count = books.count()` → OPDS_Paginator, «Найдено» = все издания); Go дополнительно считает `pages` по свёртке (лучше as-is, у которого num_pages из сырого числа). (3) SPA-пагинация использует только `data.pages` (Search.svelte:45,54), `total` — лишь подпись «Найдено: N». (4) Контракт задокументирован: комментарий books.go:198-202 + APP.md §10.3.
 
-### BUG-15 (High, визуальный) — После читалки `/read/:uid` кнопка «Назад» ломает вёрстку всех страниц SPA
+### BUG-15 (High, визуальный) — [В РАБОТЕ] После читалки `/read/:uid` кнопка «Назад» ломает вёрстку всех страниц SPA
 - Подтверждено: сообщение пользователя + чтение кода.
 - Файлы: `web/src/pages/Read.svelte:51-56` (инъекция), `internal/opds/viewhtml.go:162-189` (`viewCSS`), `web/src/router.js:17` (popstate), cleanup `$effect` `Read.svelte:269-273` (удаляет только listeners).
 - Механизм: `Read.svelte` при загрузке книги копирует `<style>` из ответа `/opds/view_html/:uid/` в `document.head` как `<style id="fb2view-style">` — **и никогда его не удаляет** (nil cleanup при destroy компонента). А `viewCSS` содержит **глобальные** селекторы: `body{background:#16161d;...max-width:46em;margin:0 auto;padding:1.5em 1em;...}`, `h1{...}`, `h2{...}`, `table{...}`, `td,th{...}`, `img.cover{float:right;...}` (viewhtml.go:162-177).
@@ -170,7 +171,7 @@
 
 ## Прогресс аудита (обновлять по мере прохождения)
 
-- [x] Волна 1: `internal/search` (query/index/backfill), `internal/dedupe`, `internal/scan` (scan/fallback/watch), `internal/covers`, `internal/opds` (feeds/paginator), `internal/web` (books.go), `internal/serve` (частично) → BUG-03…BUG-15 (BUG-01…BUG-11, BUG-13 исправлены; BUG-12 — won't-fix, намеренно, APP.md §4.4)
+- [x] Волна 1: `internal/search` (query/index/backfill), `internal/dedupe`, `internal/scan` (scan/fallback/watch), `internal/covers`, `internal/opds` (feeds/paginator), `internal/web` (books.go), `internal/serve` (частично) → BUG-03…BUG-15 (BUG-01…BUG-11, BUG-13 исправлены; BUG-12, BUG-14 — won't-fix, намеренно, APP.md §4.4/§10.3)
 - [x] `internal/store` → BUG-16…BUG-19 (Critical/High нет)
 - [x] `internal/auth` + `internal/web/auth.go` → BUG-20…BUG-26 (шелфы/IDOR — ок; смена пароля без инвалидации сессий — BUG-21)
 - [x] `internal/web` все хендлеры: `items.go`, `book.go`, `catalog.go`, `facets.go`, `people.go`, `genres.go`, `info.go`, `annotation.go`, `settings.go`, `spa.go`, `web.go`, `books.go` (полностью), `admin_*` (books, catalog, users, settings, torrent, booktracker, telegram) → BUG-27…BUG-39 (кроме admin-тестов)
