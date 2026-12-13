@@ -111,6 +111,9 @@ func ValidUsername(name string) bool {
 		strings.TrimSpace(name) == name
 }
 
+// EnsureUser создаёт пользователя, только если его ещё нет; существующий
+// пользователь не трогается — пароль из env применяется лишь при первой
+// создании (далее пароль меняется только через admin-API).
 func EnsureUser(st *store.Store, username, password string, isAdmin bool) (bool, error) {
 	if !ValidUsername(username) {
 		return false, fmt.Errorf("invalid username")
@@ -227,6 +230,17 @@ func SessionUser(st *store.Store, token string) (string, bool) {
 func DeleteSession(st *store.Store, token string) {
 	_ = st.Update(func(tx *bolt.Tx) error {
 		return tx.Bucket([]byte("sessions")).Delete([]byte(token))
+	})
+}
+
+func DeleteUserSessions(tx *bolt.Tx, username string) error {
+	b := tx.Bucket([]byte("sessions"))
+	return b.ForEach(func(k, v []byte) error {
+		var rec sessionRec
+		if json.Unmarshal(v, &rec) != nil || rec.Username != username {
+			return nil
+		}
+		return b.Delete(k)
 	})
 }
 

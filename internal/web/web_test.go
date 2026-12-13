@@ -15,6 +15,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"gosopds/internal/auth"
 	"gosopds/internal/config"
 	"gosopds/internal/covers"
 	"gosopds/internal/search"
@@ -804,5 +805,29 @@ func TestLoginRejectsOversizedBody(t *testing.T) {
 	newMux(srv).ServeHTTP(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("code = %d, want 400 (body over limit)", w.Code)
+	}
+}
+
+func TestAdminPasswordChangeInvalidatesSessions(t *testing.T) {
+	st, srv := seedStore(t)
+	if _, err := auth.EnsureUser(st, "admin", "secret1", true); err != nil {
+		t.Fatal(err)
+	}
+	token, err := auth.CreateSession(st, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("PUT", "/api/admin/users/admin", strings.NewReader(`{"password":"newsecret"}`))
+	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	w := httptest.NewRecorder()
+	newMux(srv).ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("code = %d, body: %s", w.Code, w.Body.String())
+	}
+	if _, ok := auth.SessionUser(st, token); ok {
+		t.Fatal("old session survived password change")
+	}
+	if _, ok := auth.Authenticate(st, "admin", "newsecret"); !ok {
+		t.Fatal("new password does not work")
 	}
 }

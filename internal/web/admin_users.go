@@ -139,7 +139,13 @@ func (s *Server) handleAdminUsersItem(w http.ResponseWriter, r *http.Request) {
 			if req.IsActive != nil {
 				u.IsActive = *req.IsActive
 			}
-			return auth.PutStoredUser(tx, u)
+			if err := auth.PutStoredUser(tx, u); err != nil {
+				return err
+			}
+			if req.Password != nil {
+				return auth.DeleteUserSessions(tx, name)
+			}
+			return nil
 		})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "store error")

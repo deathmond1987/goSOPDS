@@ -314,3 +314,40 @@ func TestShelf(t *testing.T) {
 		t.Fatal("remove failed")
 	}
 }
+
+func TestDeleteUserSessions(t *testing.T) {
+	st := testStore(t)
+	if _, err := EnsureUser(st, "reader", "secret1", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureUser(st, "admin", "secret2", true); err != nil {
+		t.Fatal(err)
+	}
+	tokA, err := CreateSession(st, "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokA2, err := CreateSession(st, "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokB, err := CreateSession(st, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = st.Update(func(tx *bolt.Tx) error {
+		return DeleteUserSessions(tx, "reader")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := SessionUser(st, tokA); ok {
+		t.Fatal("session of user with deleted sessions accepted")
+	}
+	if _, ok := SessionUser(st, tokA2); ok {
+		t.Fatal("second session accepted")
+	}
+	if _, ok := SessionUser(st, tokB); !ok {
+		t.Fatal("other user's session rejected")
+	}
+}
