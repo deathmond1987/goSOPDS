@@ -277,7 +277,11 @@ func loadUIDs(tx *bolt.Tx, bucket, prefix string) []uint64 {
 		if len(k) == len(prefix) {
 			continue
 		}
-		out = append(out, decodeUIDs(v)...)
+		for _, u := range decodeUIDs(v) {
+			if u != 0 {
+				out = append(out, u)
+			}
+		}
 	}
 	return out
 }

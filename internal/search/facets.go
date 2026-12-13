@@ -1,7 +1,6 @@
 package search
 
 import (
-	"encoding/binary"
 	"fmt"
 	"sort"
 	"strings"
@@ -60,19 +59,21 @@ func facetGroupsIndexed(tx *bolt.Tx, langCode int, chars string, level int) ([]F
 		if !strings.HasPrefix(group, chars) {
 			continue
 		}
-		counts[group] += len(decodeUIDs(v))
+		for _, u := range decodeUIDs(v) {
+			if u != 0 {
+				counts[group]++
+			}
+		}
 	}
 	if n := len([]rune(chars)); n > 0 {
 		shallow := facetKey(langCode, n, chars)
-		if raw := b.Get([]byte(shallow + "\x00")); len(raw) == 8 {
-			total := int(binary.BigEndian.Uint64(raw))
-			sum := 0
-			for _, count := range counts {
-				sum += count
-			}
-			if exact := total - sum; exact > 0 {
-				counts[chars] = exact
-			}
+		total := len(loadUIDs(tx, "chars", shallow+"\x00"))
+		sum := 0
+		for _, count := range counts {
+			sum += count
+		}
+		if exact := total - sum; exact > 0 {
+			counts[chars] = exact
 		}
 	}
 	return sortedGroups(counts), nil

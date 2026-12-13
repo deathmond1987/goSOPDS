@@ -214,28 +214,13 @@ func deleteUID(tx *bolt.Tx, bucket, prefix string, uid uint64) error {
 			continue
 		}
 		list := decodeUIDs(cur)
-		pos := -1
 		for i, v := range list {
-			if v == uid {
-				pos = i
-				break
+			if v != uid {
+				continue
 			}
+			list[i] = 0
+			return b.Put(ckey, encodeUIDs(list))
 		}
-		if pos < 0 {
-			continue
-		}
-		list = append(list[:pos], list[pos+1:]...)
-		if len(list) == 0 {
-			if err := b.Delete(ckey); err != nil {
-				return err
-			}
-		} else if err := b.Put(ckey, encodeUIDs(list)); err != nil {
-			return err
-		}
-		n--
-		var cnt [8]byte
-		binary.BigEndian.PutUint64(cnt[:], uint64(n))
-		return b.Put([]byte(prefix), cnt[:])
 	}
 	return nil
 }
