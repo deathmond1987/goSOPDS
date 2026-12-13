@@ -135,11 +135,13 @@ type Counter struct {
 	UpdateTime string `json:"update_time"`
 }
 
-func Open(path string) (*Store, error) {
+func Open(path string) (*Store, error) { return OpenWithTimeout(path, 30*time.Second) }
+
+func OpenWithTimeout(path string, timeout time.Duration) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	db, err := bolt.Open(path, 0o644, &bolt.Options{Timeout: 30 * time.Second, NoSync: true})
+	db, err := bolt.Open(path, 0o644, &bolt.Options{Timeout: timeout, NoSync: true})
 	if err != nil {
 		return nil, err
 	}

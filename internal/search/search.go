@@ -2,15 +2,36 @@ package search
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 
 	"gosopds/internal/config"
 	"gosopds/internal/store"
 )
+
+const cliOpenTimeout = 2 * time.Second
+
+func lockError(path string, err error) error {
+	if errors.Is(err, bolt.ErrTimeout) {
+		return fmt.Errorf("database %s is locked by another process (stop the server, or run on a copy): %w", path, err)
+	}
+	return err
+}
+
+func openDB(timeout time.Duration) (*store.Store, error) {
+	path := config.Load().DBPath()
+	st, err := store.OpenWithTimeout(path, timeout)
+	if err != nil {
+		return nil, lockError(path, err)
+	}
+	return st, nil
+}
 
 func Run(ctx context.Context, args []string) error {
 	cmd := "help"
@@ -19,7 +40,7 @@ func Run(ctx context.Context, args []string) error {
 	}
 	switch cmd {
 	case "reindex":
-		return reindex()
+		return reindex(ctx)
 	case "query":
 		return query(args[1:])
 	case "facets":
@@ -33,19 +54,14 @@ func Run(ctx context.Context, args []string) error {
 	}
 }
 
-func reindex() error {
-	cfg := config.Load()
-	st, err := store.Open(cfg.DBPath())
+func reindex(ctx context.Context) error {
+	st, err := openDB(cliOpenTimeout)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	var stats ReindexStats
-	err = st.Update(func(tx *bolt.Tx) error {
-		var err error
-		stats, err = Reindex(tx)
-		return err
-	})
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	stats, err := ReindexAll(ctx, st, log)
 	if err != nil {
 		return err
 	}
@@ -59,8 +75,7 @@ func query(args []string) error {
 	}
 	code := args[0]
 	terms := strings.Join(args[1:], " ")
-	cfg := config.Load()
-	st, err := store.Open(cfg.DBPath())
+	st, err := openDB(cliOpenTimeout)
 	if err != nil {
 		return err
 	}
@@ -105,8 +120,7 @@ func facets(args []string) error {
 	if len(args) > 1 {
 		chars = args[1]
 	}
-	cfg := config.Load()
-	st, err := store.Open(cfg.DBPath())
+	st, err := openDB(cliOpenTimeout)
 	if err != nil {
 		return err
 	}
@@ -120,9 +134,13 @@ func facets(args []string) error {
 	if err != nil {
 		return err
 	}
+	books := 0
+	for _, g := range groups {
+		books += g.Count
+	}
 	for _, g := range groups {
 		fmt.Printf("%s\t%d\n", g.Key, g.Count)
 	}
-	fmt.Printf("total: %d\n", len(groups))
+	fmt.Printf("groups: %d books: %d\n", len(groups), books)
 	return nil
 }

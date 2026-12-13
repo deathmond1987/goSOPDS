@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gosopds/internal/store"
 )
@@ -118,5 +119,39 @@ func TestSearchFacetsCLI(t *testing.T) {
 	}
 	if err := Run(context.Background(), []string{"facets", "abc"}); err == nil {
 		t.Error("bad lang code must fail")
+	}
+}
+
+func TestSearchFacetsCLIReportsBooks(t *testing.T) {
+	seedDataDir(t, []string{"Марс", "Мастер и Маргарита", "Мария"})
+	out, err := captureStdout(t, func() error {
+		return Run(context.Background(), []string{"facets", "1", "МА"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "groups: 2 books: 3") {
+		t.Errorf("unexpected output:\n%s", out)
+	}
+}
+
+func TestSearchQueryCLILockedDatabase(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := store.Open(filepath.Join(dataDir, "sopds.bolt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	t.Setenv("GOSOPDS_DATA_DIR", dataDir)
+	start := time.Now()
+	_, err = captureStdout(t, func() error {
+		return Run(context.Background(), []string{"query", "m", "тест"})
+	})
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "locked by another process") {
+		t.Fatalf("err = %v, want lock message", err)
+	}
+	if elapsed > 10*time.Second {
+		t.Errorf("locked query took %s, want fail-fast", elapsed.Round(100*time.Millisecond))
 	}
 }
