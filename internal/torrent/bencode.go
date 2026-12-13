@@ -7,8 +7,10 @@ import (
 	"strconv"
 )
 
+const maxBencodeDepth = 64
+
 func bdecode(data []byte) (any, error) {
-	v, rest, err := bdecodeAt(data)
+	v, rest, err := bdecodeAt(data, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -18,9 +20,12 @@ func bdecode(data []byte) (any, error) {
 	return v, nil
 }
 
-func bdecodeAt(data []byte) (any, []byte, error) {
+func bdecodeAt(data []byte, depth int) (any, []byte, error) {
 	if len(data) == 0 {
 		return nil, nil, fmt.Errorf("bencode: unexpected end of input")
+	}
+	if depth >= maxBencodeDepth {
+		return nil, nil, fmt.Errorf("bencode: nesting too deep")
 	}
 	switch data[0] {
 	case 'i':
@@ -42,7 +47,7 @@ func bdecodeAt(data []byte) (any, []byte, error) {
 		rest := data[1:]
 		for len(rest) > 0 && rest[0] != 'e' {
 			var v any
-			v, rest, err = bdecodeAt(rest)
+			v, rest, err = bdecodeAt(rest, depth+1)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -68,7 +73,7 @@ func bdecodeAt(data []byte) (any, []byte, error) {
 			first = false
 			prev = key
 			var val any
-			val, rest2, err = bdecodeAt(rest2)
+			val, rest2, err = bdecodeAt(rest2, depth+1)
 			if err != nil {
 				return nil, nil, err
 			}
