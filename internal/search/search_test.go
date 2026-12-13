@@ -616,3 +616,108 @@ func TestSearchBooksByAuthorStraySpace(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAllBooksPage(t *testing.T) {
+	st := newTestStore(t)
+	const n = 250
+	titles := make([]string, 0, n)
+	for i := 1; i <= n; i++ {
+		titles = append(titles, fmt.Sprintf("Книга %05d", i))
+	}
+	seedBooks(t, st, titles)
+	err := st.Update(func(tx *bolt.Tx) error {
+		b, ok := store.GetBook(tx, 150)
+		if !ok {
+			return fmt.Errorf("book 150 missing")
+		}
+		b.Avail = 0
+		return store.PutBook(tx, b)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.View(func(tx *bolt.Tx) error {
+		books, total, page, err := AllBooksPage(tx, 1, 100)
+		if err != nil {
+			return err
+		}
+		if total != n || page != 1 || len(books) != 100 {
+			t.Fatalf("page 1: total=%d page=%d len=%d", total, page, len(books))
+		}
+		books, _, _, err = AllBooksPage(tx, 2, 100)
+		if err != nil {
+			return err
+		}
+		var hasUnavailable bool
+		for _, b := range books {
+			if b.UID == 150 {
+				hasUnavailable = true
+			}
+		}
+		if !hasUnavailable {
+			t.Fatal("unavailable book missing from admin page 2")
+		}
+		_, _, page, err = AllBooksPage(tx, 999, 100)
+		if err != nil {
+			return err
+		}
+		if page != 3 {
+			t.Fatalf("clamp page = %d", page)
+		}
+		books, _, _, err = AllBooksPage(tx, 3, 100)
+		if err != nil {
+			return err
+		}
+		if len(books) != 50 {
+			t.Fatalf("last page len = %d", len(books))
+		}
+		_, total, _, err = SearchBooksPageForAdmin(tx, KindContains, "", 1, 300)
+		if err != nil {
+			return err
+		}
+		if total != n {
+			t.Fatalf("admin empty total = %d", total)
+		}
+		_, total, _, err = SearchBooksPage(tx, KindContains, "", 1, 300)
+		if err != nil {
+			return err
+		}
+		if total != n-1 {
+			t.Fatalf("public empty total = %d", total)
+		}
+		return nil
+	})
+}
+
+func TestSearchBooksPageForAdminIncludesUnavailable(t *testing.T) {
+	st := newTestStore(t)
+	seedBooks(t, st, []string{"Война и мир", "Война и мир 2", "Марс", "Война и мир 3"})
+	err := st.Update(func(tx *bolt.Tx) error {
+		b, ok := store.GetBook(tx, 2)
+		if !ok {
+			return fmt.Errorf("book 2 missing")
+		}
+		b.Avail = 0
+		return store.PutBook(tx, b)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.View(func(tx *bolt.Tx) error {
+		books, total, _, err := SearchBooksPageForAdmin(tx, KindContains, "война", 1, 10)
+		if err != nil {
+			return err
+		}
+		if total != 3 || len(books) != 3 {
+			t.Fatalf("admin: total=%d len=%d", total, len(books))
+		}
+		books, total, _, err = SearchBooksPage(tx, KindContains, "война", 1, 10)
+		if err != nil {
+			return err
+		}
+		if total != 2 || len(books) != 2 {
+			t.Fatalf("public: total=%d len=%d", total, len(books))
+		}
+		return nil
+	})
+}

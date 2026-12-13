@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -590,5 +591,56 @@ func TestValidateSettingValueMinimums(t *testing.T) {
 	}
 	if w := doReqAdmin(t, srv, http.MethodPut, "/api/admin/settings", map[string]string{"key": "GOSOPDS_SCAN_WATCH_INTERVAL", "value": "5"}); w.Code != http.StatusOK {
 		t.Fatalf("watch interval ok code = %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminBooksPagination(t *testing.T) {
+	_, srv := seedStore(t)
+	var resp adminBooksResp
+	seen := map[uint64]bool{}
+	unavail := 0
+	for p := 1; p <= 3; p++ {
+		decode(t, doGetAdmin(t, srv, fmt.Sprintf("/api/admin/books?searchtype=all&page=%d&limit=3", p)), &resp)
+		if resp.Total != 7 || resp.Pages != 3 {
+			t.Fatalf("page %d: total=%d pages=%d", p, resp.Total, resp.Pages)
+		}
+		if p == 3 && len(resp.Items) != 1 {
+			t.Fatalf("page 3 items = %d", len(resp.Items))
+		}
+		if p < 3 && len(resp.Items) != 3 {
+			t.Fatalf("page %d items = %d", p, len(resp.Items))
+		}
+		for _, it := range resp.Items {
+			seen[it.UID] = true
+			if it.Avail == 0 {
+				unavail++
+				if it.UID != 4 {
+					t.Fatalf("unexpected unavailable uid %d", it.UID)
+				}
+			}
+		}
+	}
+	if len(seen) != 7 || unavail != 1 {
+		t.Fatalf("seen=%d unavail=%d", len(seen), unavail)
+	}
+	decode(t, doGetAdmin(t, srv, "/api/admin/books?searchtype=a&searchterms=Толстой+Л"), &resp)
+	if resp.Total != 3 || len(resp.Items) != 3 {
+		t.Fatalf("author: total=%d items=%d", resp.Total, len(resp.Items))
+	}
+	decode(t, doGetAdmin(t, srv, "/api/admin/books?searchtype=g&searchterms=classic"), &resp)
+	if resp.Total != 2 || len(resp.Items) != 2 {
+		t.Fatalf("genre: total=%d items=%d", resp.Total, len(resp.Items))
+	}
+	decode(t, doGetAdmin(t, srv, "/api/admin/books?searchtype=s&searchterms=Мир+Тьмы"), &resp)
+	if resp.Total != 1 || len(resp.Items) != 1 {
+		t.Fatalf("series: total=%d items=%d", resp.Total, len(resp.Items))
+	}
+	decode(t, doGetAdmin(t, srv, "/api/admin/books?searchtype=m&searchterms=война&limit=1&page=2"), &resp)
+	if resp.Total != 2 || resp.Page != 2 || len(resp.Items) != 1 {
+		t.Fatalf("m page 2: total=%d page=%d items=%d", resp.Total, resp.Page, len(resp.Items))
+	}
+	decode(t, doGetAdmin(t, srv, "/api/admin/books?searchtype=b&searchterms=война&limit=10"), &resp)
+	if resp.Total != 2 {
+		t.Fatalf("b: total=%d", resp.Total)
 	}
 }

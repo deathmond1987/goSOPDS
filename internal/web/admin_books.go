@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -62,31 +61,27 @@ func (s *Server) handleAdminBooks(w http.ResponseWriter, r *http.Request) {
 	if limit > set.splitItems {
 		limit = set.splitItems
 	}
-	var books []store.Book
+	var (
+		books []store.Book
+		total int
+	)
 	err := s.st.View(func(tx *bolt.Tx) error {
 		var err error
 		switch typ {
 		case "all":
-			c := tx.Bucket([]byte("books")).Cursor()
-			for k, v := c.First(); k != nil; k, v = c.Next() {
-				var b store.Book
-				if json.Unmarshal(v, &b) != nil {
-					continue
-				}
-				books = append(books, b)
-			}
+			books, total, page, err = search.AllBooksPage(tx, page, limit)
 		case "m", "b":
 			kind := search.KindContains
 			if typ == "b" {
 				kind = search.KindPrefix
 			}
-			books, err = search.SearchBooks(tx, kind, terms)
+			books, total, page, err = search.SearchBooksPageForAdmin(tx, kind, terms, page, limit)
 		case "a":
-			books, err = search.SearchBooksByAuthor(tx, terms)
+			books, total, page, err = search.SearchAuthorPageForAdmin(tx, terms, page, limit)
 		case "s":
-			books, err = search.SearchBooksBySeries(tx, terms)
+			books, total, page, err = search.SearchSeriesPageForAdmin(tx, terms, page, limit)
 		case "g":
-			books, err = search.SearchBooksByGenre(tx, terms)
+			books, total, page, err = search.SearchGenrePageForAdmin(tx, terms, page, limit)
 		default:
 			err = errBadSearchtype
 		}
@@ -100,21 +95,12 @@ func (s *Server) handleAdminBooks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	total := len(books)
 	pages := (total + limit - 1) / limit
 	if pages > 0 && page > pages {
 		page = pages
 	}
-	start := (page - 1) * limit
-	end := start + limit
-	if start > total {
-		start = total
-	}
-	if end > total {
-		end = total
-	}
-	items := make([]adminBookItem, 0, end-start)
-	for _, b := range books[start:end] {
+	items := make([]adminBookItem, 0, len(books))
+	for _, b := range books {
 		items = append(items, adminItem(b))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
