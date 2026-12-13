@@ -1,7 +1,6 @@
 package web
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 
@@ -26,6 +25,10 @@ func (s *Server) handleFacets(w http.ResponseWriter, r *http.Request) {
 	if kind == "" {
 		kind = "books"
 	}
+	if kind != "books" && kind != "authors" && kind != "series" {
+		writeErr(w, http.StatusBadRequest, "unknown kind (books|authors|series)")
+		return
+	}
 	lang, _ := strconv.Atoi(q.Get("lang"))
 	chars := q.Get("chars")
 	var groups []search.FacetGroup
@@ -41,13 +44,11 @@ func (s *Server) handleFacets(w http.ResponseWriter, r *http.Request) {
 			groups = opds.AuthorFacetGroups(tx, lang, chars)
 		case "series":
 			groups = opds.SeriesFacetGroups(tx, lang, chars)
-		default:
-			return errors.New("unknown kind (books|authors|series)")
 		}
 		return nil
 	})
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	if groups == nil {

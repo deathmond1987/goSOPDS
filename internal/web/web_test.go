@@ -603,6 +603,22 @@ func TestFacets(t *testing.T) {
 	}
 }
 
+func TestFacetsBadKindFixedMessage(t *testing.T) {
+	_, srv := seedStore(t)
+	w := doGet(t, srv, "/api/facets?kind=invalid")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d, want 400", w.Code)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("json: %v\n%s", err, w.Body.String())
+	}
+	msg, _ := resp["error"].(string)
+	if msg != "unknown kind (books|authors|series)" {
+		t.Fatalf("error message = %q, want fixed message", msg)
+	}
+}
+
 func TestFacetsCharsCaseInsensitive(t *testing.T) {
 	_, srv := seedStore(t)
 	cases := []struct{ kind, lang, lower string }{
