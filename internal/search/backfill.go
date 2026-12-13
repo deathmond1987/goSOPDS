@@ -19,8 +19,15 @@ func BackfillTitles(ctx context.Context, st *store.Store, log *slog.Logger) {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	skip := false
+	full := false
 	if err := st.View(func(tx *bolt.Tx) error {
 		skip = indexReady(tx)
+		b := tx.Bucket([]byte("tok"))
+		full = b == nil
+		if b != nil {
+			k, _ := b.Cursor().First()
+			full = k == nil
+		}
 		return nil
 	}); err != nil {
 		log.Error("title index backfill: state check failed", "error", err)
@@ -29,8 +36,12 @@ func BackfillTitles(ctx context.Context, st *store.Store, log *slog.Logger) {
 	if skip {
 		return
 	}
+	names := []string{"ttl", "tuid"}
+	if full {
+		names = append(names, "tok", "chars")
+	}
 	if err := st.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{"ttl", "tuid"} {
+		for _, name := range names {
 			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
 				return err
 			}
@@ -80,7 +91,11 @@ func BackfillTitles(ctx context.Context, st *store.Store, log *slog.Logger) {
 				if err := json.Unmarshal(v, &b); err != nil {
 					continue
 				}
-				if err := putTitleEntries(tx, SearchTitle(b.Title), b.Docdate, b.Avail, b.UID); err != nil {
+				if full {
+					if err := IndexBook(tx, b.UID, b.Title, b.Docdate, b.Avail); err != nil {
+						return err
+					}
+				} else if err := putTitleEntries(tx, SearchTitle(b.Title), b.Docdate, b.Avail, b.UID); err != nil {
 					return err
 				}
 				processed++
