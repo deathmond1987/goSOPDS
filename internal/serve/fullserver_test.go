@@ -438,6 +438,21 @@ func TestFullServerBooktracker(t *testing.T) {
 	if check.OK || !strings.Contains(check.Status.LastError, "id темы") {
 		t.Errorf("check result = %+v", check)
 	}
+	var apply struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	w = fs.do(http.MethodPost, "/api/admin/booktracker/apply", nil, cookie)
+	if w.Code != http.StatusOK {
+		t.Fatalf("apply: code = %d, body: %s", w.Code, w.Body.String())
+	}
+	fs.decode(w, &apply)
+	if apply.OK || !strings.Contains(apply.Error, "нет обновления") {
+		t.Errorf("apply result = %+v", apply)
+	}
+	if w := fs.do(http.MethodPost, "/api/admin/booktracker/bogus", nil, cookie); w.Code != http.StatusNotFound {
+		t.Errorf("bogus endpoint: code = %d, want 404", w.Code)
+	}
 }
 
 func TestFullServerAdminFlow(t *testing.T) {
@@ -459,8 +474,8 @@ func TestFullServerAdminFlow(t *testing.T) {
 		} `json:"items"`
 	}
 	fs.decode(fs.getAs("/api/admin/settings", cookie), &list)
-	if len(list.Items) != 49 {
-		t.Fatalf("settings = %d, want 49", len(list.Items))
+	if len(list.Items) != 51 {
+		t.Fatalf("settings = %d, want 51", len(list.Items))
 	}
 	restart := 0
 	seen := map[string]bool{}

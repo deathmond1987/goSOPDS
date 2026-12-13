@@ -63,6 +63,12 @@
               <option value="true">true</option>
               <option value="false">false</option>
             </select>
+          {:else if it.values && it.values.length}
+            <select bind:value={it.value} disabled={busy}>
+              {#each it.values as v (v)}
+                <option value={v}>{v}</option>
+              {/each}
+            </select>
           {:else if it.type === 'int'}
             <input type="number" bind:value={it.value} disabled={busy} />
           {:else}

@@ -19,6 +19,7 @@ import (
 	"gosopds/internal/booktracker"
 	"gosopds/internal/config"
 	"gosopds/internal/store"
+	"gosopds/internal/torrent"
 )
 
 type telegramRecorder struct {
@@ -93,6 +94,10 @@ func TestAttachBooktrackerNotifierRespectsTelebotEnable(t *testing.T) {
 			defer bg.cancel()
 			applied := make(chan string, 1)
 			w := booktracker.NewWatcher(st, discardLog())
+			w.SetPreviewFn(func(ctx context.Context, magnet, proxy string, log *slog.Logger) (*torrent.PreviewInfo, error) {
+				return &torrent.PreviewInfo{Name: "Book", Size: 1 << 30, FileCount: 1, Files: []string{"a.fb2"}}, nil
+			})
+			setBTSetting(t, st, "GOSOPDS_BOOKTRACKER_AUTOAPPLY", "true")
 			attachBooktracker(w, st, config.Config{TelebotEnable: tc.enabled}, bg, lg, func() {
 				select {
 				case applied <- "magnet":

@@ -167,6 +167,32 @@
     }
   }
 
+  async function applyBooktracker() {
+    busy = true
+    msg = ''
+    try {
+      const d = await api.adminBooktrackerApply()
+      msg = d.ok ? 'Обновление применено, начата дельта-докачка' : `Ошибка: ${d.error || 'неизвестно'}`
+      await load()
+    } catch (e) {
+      msg = `Ошибка: ${e.message}`
+    } finally {
+      busy = false
+    }
+  }
+
+  function humanSize(n) {
+    if (n == null) return '—'
+    const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ', 'ПБ']
+    let v = n
+    let i = 0
+    while (v >= 1000 && i < units.length - 1) {
+      v /= 1000
+      i++
+    }
+    return (i === 0 ? v : v.toFixed(1)) + ' ' + units[i]
+  }
+
 </script>
 
 {#if error}
@@ -310,8 +336,14 @@
             <td>{btStatus.interval_seconds} c</td>
           </tr>
           <tr>
-            <td>Автоприменение</td>
-            <td>{btStatus.auto_apply ? 'да (дельта-докачка новой версии)' : 'нет (только уведомление)'}</td>
+            <td>Режим применения</td>
+            <td>
+              {btStatus.apply_mode === 'true'
+                ? 'авто (дельта-докачка после sanity-гейта)'
+                : btStatus.apply_mode === 'confirm'
+                  ? 'подтверждение (уведомление + кнопка «Применить»)'
+                  : 'выключено (только уведомление)'}
+            </td>
           </tr>
           <tr>
             <td>Последняя проверка</td>
@@ -339,6 +371,42 @@
           </tr>
         </tbody>
       </table>
+      {#if btStatus.pending}
+        <h3>Обновление, ожидающее подтверждения</h3>
+        <table class="grid">
+          <tbody>
+            <tr>
+              <td>Имя</td>
+              <td>{btStatus.pending.name || '—'}</td>
+            </tr>
+            <tr>
+              <td>Размер</td>
+              <td>{humanSize(btStatus.pending.size)}</td>
+            </tr>
+            <tr>
+              <td>Файлов</td>
+              <td>{btStatus.pending.file_count || '—'}</td>
+            </tr>
+            <tr>
+              <td>Infohash</td>
+              <td><code>{btStatus.pending.hash}</code></td>
+            </tr>
+            <tr>
+              <td>Обнаружено</td>
+              <td>{btStatus.pending.detected_at || '—'}</td>
+            </tr>
+            <tr>
+              <td>Sanity-гейт</td>
+              <td class={btStatus.pending.gate_error ? 'err' : ''}>
+                {btStatus.pending.gate_error || (btStatus.pending.preview_ok ? 'пройден' : 'метаданные недоступны')}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <p>
+          <button disabled={busy} onclick={applyBooktracker}>Применить обновление</button>
+        </p>
+      {/if}
       <p>
         <button disabled={busy} onclick={checkBooktracker}>Проверить сейчас</button>
         <a href={btStatus.url || btStatus.default_url} target="_blank" rel="noopener">
@@ -368,6 +436,16 @@
                   checked={btValues[it.key] === 'true'}
                   onchange={(e) => save(it.key, e.target.checked ? 'true' : 'false')}
                 />
+              {:else if it.values && it.values.length}
+                <select
+                  value={btValues[it.key] || ''}
+                  disabled={busy}
+                  onchange={(e) => save(it.key, e.target.value)}
+                >
+                  {#each it.values as v (v)}
+                    <option value={v}>{v}</option>
+                  {/each}
+                </select>
               {:else}
                 <input
                   type="text"

@@ -2,6 +2,7 @@ package booktracker
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -31,12 +32,43 @@ func parseTopicID(raw string) (string, error) {
 	return "", fmt.Errorf("booktracker: не удалось извлечь id темы из %q", raw)
 }
 
-func topicURLFor(raw, topicID string) string {
+func topicURLFor(raw, topicID string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if u, err := url.Parse(raw); err == nil && u.Scheme != "" && u.Host != "" {
-		return raw
+		if u.Scheme != "https" && !isLoopbackHost(u.Hostname()) {
+			return "", fmt.Errorf("booktracker: тема доступна только по https (http разрешён лишь для localhost): %q", raw)
+		}
+		return raw, nil
 	}
-	return fmt.Sprintf("%s/viewtopic.php?t=%s", defaultBase, topicID)
+	return fmt.Sprintf("%s/viewtopic.php?t=%s", defaultBase, topicID), nil
+}
+
+func isLoopbackHost(host string) bool {
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+const messageMarker = `class="message`
+
+// firstPostHTML отрезает HTML темы до начала второго поста: magnet-ссылки из
+// ответов и цитат в них не должны попадать в выдачу (BUG-69/BUG-70). Маркер —
+// начало сообщения поста TorrentPier/phpBB; если маркер не найден, документ
+// возвращается целиком (best effort для чужих движков).
+func firstPostHTML(html string) string {
+	i := strings.Index(html, messageMarker)
+	if i < 0 {
+		return html
+	}
+	rest := html[i+len(messageMarker):]
+	j := strings.Index(rest, messageMarker)
+	if j < 0 {
+		return html
+	}
+	return html[:i+len(messageMarker)+j]
 }
 
 type MagnetRef struct {
@@ -51,9 +83,11 @@ var (
 )
 
 // ExtractMagnets находит magnet-ссылки в HTML темы (прямые, URL-кодированные
-// и через download-ссылки), возвращает их в порядке появления; дубликаты
-// по info-hash отсеиваются (сохраняется последнее вхождение).
+// и через download-ссылки) только в первом посте, возвращает их в порядке
+// появления; дубликаты по info-hash отсеиваются (сохраняется последнее
+// вхождение). Ответы и цитаты в них игнорируются (BUG-69/BUG-70).
 func ExtractMagnets(html string) []MagnetRef {
+	html = firstPostHTML(html)
 	html = strings.ReplaceAll(html, "&amp;", "&")
 
 	var refs []MagnetRef

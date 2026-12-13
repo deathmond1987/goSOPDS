@@ -29,12 +29,36 @@ func TestParseTopicID(t *testing.T) {
 
 func TestTopicURLFor(t *testing.T) {
 	full := "https://booktracker.org/viewtopic.php?t=46979"
-	if got := topicURLFor(full, "46979"); got != full {
-		t.Errorf("topicURLFor(full) = %q", got)
+	got, err := topicURLFor(full, "46979")
+	if err != nil || got != full {
+		t.Errorf("topicURLFor(full) = %q, %v", got, err)
 	}
 	want := defaultBase + "/viewtopic.php?t=46979"
-	if got := topicURLFor("46979", "46979"); got != want {
-		t.Errorf("topicURLFor(id) = %q, want %q", got, want)
+	got, err = topicURLFor("46979", "46979")
+	if err != nil || got != want {
+		t.Errorf("topicURLFor(id) = %q, %v, want %q", got, err, want)
+	}
+	if _, err := topicURLFor("http://booktracker.org/viewtopic.php?t=46979", "46979"); err == nil {
+		t.Error("topicURLFor(http remote): want error (BUG-69)")
+	}
+	if _, err := topicURLFor("http://127.0.0.1:8080/viewtopic.php?t=1", "1"); err != nil {
+		t.Errorf("topicURLFor(http loopback): unexpected error %v", err)
+	}
+	if _, err := topicURLFor("http://[::1]/viewtopic.php?t=1", "1"); err != nil {
+		t.Errorf("topicURLFor(http loopback v6): unexpected error %v", err)
+	}
+}
+
+func TestFirstPostHTML(t *testing.T) {
+	const hashA = "aabbccddeeff00112233445566778899aabbccdd"
+	const hashB = "11223344556677889900aabbccddeeff00112233"
+	html := `<html><body>
+<div class="post"><td class="message td2"><a href="magnet:?xt=urn:btih:` + hashA + `">раздача</a></td></div>
+<div class="post"><td class="message td2">цитата из ответа: <a href="magnet:?xt=urn:btih:` + hashB + `">чужой magnet</a></td></div>
+</body></html>`
+	got := ExtractMagnets(html)
+	if len(got) != 1 || got[0].Hash != hashA {
+		t.Errorf("refs = %+v, want only first-post magnet %s", got, hashA)
 	}
 }
 

@@ -54,6 +54,7 @@ export const api = {
   adminTorrentStop: () => sendJSON("POST", "/api/admin/torrent/stop", {}),
   adminBooktrackerStatus: () => getJSON("/api/admin/booktracker"),
   adminBooktrackerCheck: () => sendJSON("POST", "/api/admin/booktracker/check", {}),
+  adminBooktrackerApply: () => sendJSON("POST", "/api/admin/booktracker/apply", {}),
   adminTelegramTest: () => sendJSON("POST", "/api/admin/telegram/test", {}),
   adminBooks: (p) => getJSON("/api/admin/books", p),
   adminBook: (uid) => getJSON(`/api/admin/book/${uid}`),

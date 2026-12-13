@@ -10,12 +10,13 @@ import (
 )
 
 type Def struct {
-	Key     string `json:"key"`
-	Default string `json:"default"`
-	Type    string `json:"type"`
-	Desc    string `json:"desc"`
-	Restart bool   `json:"restart"`
-	Secret  bool   `json:"secret"`
+	Key     string   `json:"key"`
+	Default string   `json:"default"`
+	Type    string   `json:"type"`
+	Desc    string   `json:"desc"`
+	Restart bool     `json:"restart"`
+	Secret  bool     `json:"secret"`
+	Values  []string `json:"values,omitempty"`
 }
 
 var Registry = []Def{
@@ -66,7 +67,9 @@ var Registry = []Def{
 	{Key: "GOSOPDS_BOOKTRACKER_ENABLE", Default: "true", Type: "bool", Desc: "Фоновое слежение за темой booktracker.org: при обновлении раздачи magnet меняется автоматически"},
 	{Key: "GOSOPDS_BOOKTRACKER_URL", Default: "https://booktracker.org/viewtopic.php?t=46979", Type: "string", Desc: "Ссылка на тему раздачи booktracker.org (можно указать только id темы)"},
 	{Key: "GOSOPDS_BOOKTRACKER_INTERVAL", Default: "604800", Type: "int", Desc: "Интервал проверки темы в секундах (минимум 60)"},
-	{Key: "GOSOPDS_BOOKTRACKER_AUTOAPPLY", Default: "true", Type: "bool", Desc: "Сразу применять новый magnet (дельта-докачка новой версии); при выключении — только уведомление об обновлении"},
+	{Key: "GOSOPDS_BOOKTRACKER_AUTOAPPLY", Default: "confirm", Type: "string", Values: []string{"confirm", "true", "false"}, Desc: "Режим применения нового magnet из темы: confirm — уведомление и применение по кнопке «Применить» в админке; true — применить автоматически (после sanity-гейта); false — только уведомление"},
+	{Key: "GOSOPDS_BOOKTRACKER_MAX_SIZE_GB", Default: "2048", Type: "int", Desc: "Sanity-гейт: максимальный размер раздачи для применения, ГБ"},
+	{Key: "GOSOPDS_BOOKTRACKER_MAX_FILES", Default: "20000", Type: "int", Desc: "Sanity-гейт: максимальное количество файлов в раздаче"},
 	{Key: "GOSOPDS_BOOKTRACKER_NOTIFY", Default: "true", Type: "bool", Desc: "Уведомлять в Telegram об обнаружении и применении обновлений раздачи"},
 }
 
@@ -109,6 +112,9 @@ func Validate(d Def, value string) (string, error) {
 		if d.Key == "GOSOPDS_BOOKTRACKER_INTERVAL" && n < 60 {
 			return "", ErrBadValue
 		}
+		if (d.Key == "GOSOPDS_BOOKTRACKER_MAX_SIZE_GB" || d.Key == "GOSOPDS_BOOKTRACKER_MAX_FILES") && n < 1 {
+			return "", ErrBadValue
+		}
 		if n < 0 {
 			return "", ErrBadValue
 		}
@@ -122,6 +128,15 @@ func Validate(d Def, value string) (string, error) {
 		}
 		return "", ErrBadValue
 	default:
+		if len(d.Values) > 0 {
+			v := strings.ToLower(strings.TrimSpace(value))
+			for _, allowed := range d.Values {
+				if v == allowed {
+					return allowed, nil
+				}
+			}
+			return "", ErrBadValue
+		}
 		return value, nil
 	}
 }
