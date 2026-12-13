@@ -48,7 +48,7 @@
     <h2>Прокси</h2>
     <SettingsGroup {items} onChanged={load} />
     <p>
-      <button disabled={checking} onclick={test}>Проверить соединение</button>
+      <button disabled={checking} onclick={test}>Проверить соединение с Telegram</button>
       {#if result}
         <span class="muted"> {result}</span>
       {/if}
