@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -591,5 +592,51 @@ func TestEnsureAnnotationsRetriesAfterSourceReadError(t *testing.T) {
 	}
 	if stored := getStored(1); stored.Annotation != "Annotation text." || !stored.Annotated {
 		t.Fatalf("annotation not persisted on retry: %+v", stored)
+	}
+}
+
+func TestCoverUnavailableBookNotServed(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	rootLib := filepath.Join(tmp, "lib")
+	cover := makeJPEG(t, 500, 400)
+	fb2 := makeFB2("img0", b64(cover), "")
+	zipPath := filepath.Join(rootLib, "Books", "list.zip")
+	writeZipWithEntry(t, zipPath, "book.fb2", fb2)
+
+	st := newTestStore(t, dataDir)
+	putTestBook(t, st, store.Book{
+		UID:      1,
+		Filename: "book.fb2",
+		Path:     "Books/list.zip",
+		Catalog:  "Books/list.zip",
+		Ext:      "fb2",
+		CatType:  store.CatZip,
+		Avail:    2,
+		Filesize: int64(len(fb2)),
+	})
+	c := NewCache(st, testConfig(dataDir, rootLib))
+	ctx := context.Background()
+
+	res, err := c.Thumbnail(ctx, 1)
+	if err != nil || res.NoCover {
+		t.Fatalf("cover expected: %v %+v", err, res)
+	}
+	err = st.Update(func(tx *bolt.Tx) error {
+		b, ok := store.GetBook(tx, 1)
+		if !ok {
+			t.Fatal("book missing")
+		}
+		b.Avail = 0
+		return store.PutBook(tx, b)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Thumbnail(ctx, 1); !errors.Is(err, ErrBookNotFound) {
+		t.Fatalf("thumb of unavailable book: %v", err)
+	}
+	if _, err := c.FullCover(ctx, 1); !errors.Is(err, ErrBookNotFound) {
+		t.Fatalf("full cover of unavailable book: %v", err)
 	}
 }

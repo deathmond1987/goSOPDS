@@ -233,7 +233,7 @@ func (c *Cache) ensure(ctx context.Context, uid uint64) (*result, error) {
 	var book store.Book
 	err := c.st.View(func(tx *bolt.Tx) error {
 		b, ok := store.GetBook(tx, uid)
-		if !ok {
+		if !ok || b.Avail == 0 {
 			return ErrBookNotFound
 		}
 		book = b

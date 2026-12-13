@@ -493,3 +493,30 @@ func TestConvertConcurrencyLimit(t *testing.T) {
 		t.Fatal("conversion slot leaked")
 	}
 }
+
+func TestThumbUnavailableBook(t *testing.T) {
+	st, srv := seedDelivery(t)
+	if w := doGet(t, srv, "/thumb/1"); w.Code != http.StatusOK {
+		t.Fatalf("available thumb code = %d", w.Code)
+	}
+	err := st.Update(func(tx *bolt.Tx) error {
+		b, ok := store.GetBook(tx, 1)
+		if !ok {
+			t.Fatal("book 1 missing")
+		}
+		b.Avail = 0
+		return store.PutBook(tx, b)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := doGet(t, srv, "/thumb/1"); w.Code != http.StatusNotFound {
+		t.Fatalf("thumb code = %d", w.Code)
+	}
+	if w := doGet(t, srv, "/cover/1"); w.Code != http.StatusNotFound {
+		t.Fatalf("cover code = %d", w.Code)
+	}
+	if w := doGet(t, srv, "/opds/v2/thumb/1/"); w.Code != http.StatusNotFound {
+		t.Fatalf("feed thumb code = %d", w.Code)
+	}
+}
