@@ -632,7 +632,7 @@ func (s *Server) searchSeriesFeed(w http.ResponseWriter, r *http.Request, typ, t
 					continue
 				}
 				b, ok := store.GetBook(tx, uid)
-				if !ok {
+				if !ok || b.Avail == 0 {
 					continue
 				}
 				for _, sr := range b.Series {
@@ -686,7 +686,7 @@ func (s *Server) searchSeriesFeed(w http.ResponseWriter, r *http.Request, typ, t
 			for _, h := range hits[first:last] {
 				count := m2mCount(tx, "series_books", h.ser)
 				link := "/opds/v2/search/books/s/" + escSeg(h.ser) + "/"
-				e := navEntry("a:"+h.ser, h.ser, link, fmt.Sprintf(strBooksCount, count), "text")
+				e := navEntry("s:"+h.ser, h.ser, link, fmt.Sprintf(strBooksCount, count), "text")
 				e.Updated = now
 				f.Entries = append(f.Entries, e)
 			}

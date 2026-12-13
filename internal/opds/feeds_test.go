@@ -500,8 +500,8 @@ func TestSeriesFacetAndSearch(t *testing.T) {
 	if len(f.Entry) != 1 || f.Entry[0].Title != "Мир Тьмы" {
 		t.Fatalf("series search = %+v", f.Entry)
 	}
-	if f.Entry[0].ID != "a:Мир Тьмы" {
-		t.Fatalf("series guid quirk: %q", f.Entry[0].ID)
+	if f.Entry[0].ID != "s:Мир Тьмы" {
+		t.Fatalf("series guid = %q", f.Entry[0].ID)
 	}
 	if !strings.Contains(f.Entry[0].Content, "Books count: 1") {
 		t.Fatalf("series count = %q", f.Entry[0].Content)
@@ -938,5 +938,76 @@ func TestSearchSeriesByAuthorFeedTieOrder(t *testing.T) {
 		if f.Entry[i].Title != want[i] {
 			t.Errorf("entry %d = %q, want %q", i, f.Entry[i].Title, want[i])
 		}
+	}
+}
+
+func TestSearchSeriesFeedSkipsUnavailable(t *testing.T) {
+	st, srv := seedStore(t)
+	err := st.Update(func(tx *bolt.Tx) error {
+		b := store.Book{UID: 31, Title: "Книга 31", Catalog: "Lib", Avail: 0,
+			Authors: []string{"Призрак-Т"}, Series: []store.SeriesRef{{Ser: "Мёртвые души", No: 1}}}
+		if err := store.PutBook(tx, b); err != nil {
+			return err
+		}
+		uidKey := string(store.UIDKey(31))
+		return tx.Bucket([]byte("author_books")).Put([]byte("Призрак-Т\x00"+uidKey), []byte{})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := mustFeed(t, doGet(t, srv, "/opds/v2/search/series/a/Призрак-Т/"))
+	if len(f.Entry) != 0 {
+		t.Fatalf("entries = %d, want 0 (all books unavailable): %+v", len(f.Entry), f.Entry)
+	}
+	err = st.Update(func(tx *bolt.Tx) error {
+		b := store.Book{UID: 32, Title: "Книга 32", Catalog: "Lib", Avail: 2,
+			Authors: []string{"Призрак-Т"}, Series: []store.SeriesRef{{Ser: "Мёртвые души", No: 2}}}
+		if err := store.PutBook(tx, b); err != nil {
+			return err
+		}
+		uidKey := string(store.UIDKey(32))
+		return tx.Bucket([]byte("author_books")).Put([]byte("Призрак-Т\x00"+uidKey), []byte{})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f = mustFeed(t, doGet(t, srv, "/opds/v2/search/series/a/Призрак-Т/"))
+	if len(f.Entry) != 1 || f.Entry[0].Title != "Мёртвые души" {
+		t.Fatalf("entries = %+v, want 1x Мёртвые души", f.Entry)
+	}
+}
+
+func TestSearchSeriesFeedIDPrefix(t *testing.T) {
+	st, srv := seedStore(t)
+	err := st.Update(func(tx *bolt.Tx) error {
+		raw, err := json.Marshal(store.SeriesRec{Ser: "Космос", LangCode: 1})
+		if err != nil {
+			return err
+		}
+		if err := tx.Bucket([]byte("series")).Put([]byte("Космос"), raw); err != nil {
+			return err
+		}
+		araw, err := json.Marshal(store.AuthorRec{Name: "Космос", LangCode: 1})
+		if err != nil {
+			return err
+		}
+		return tx.Bucket([]byte("authors")).Put([]byte("Космос"), araw)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := mustFeed(t, doGet(t, srv, "/opds/v2/search/series/m/космос/"))
+	if len(f.Entry) != 1 {
+		t.Fatalf("series entries = %d, want 1", len(f.Entry))
+	}
+	if f.Entry[0].ID != "s:Космос" {
+		t.Fatalf("series entry ID = %q, want s:Космос", f.Entry[0].ID)
+	}
+	af := mustFeed(t, doGet(t, srv, "/opds/v2/search/authors/m/космос/"))
+	if len(af.Entry) != 1 {
+		t.Fatalf("author entries = %d, want 1", len(af.Entry))
+	}
+	if af.Entry[0].ID != "a:Космос" {
+		t.Fatalf("author entry ID = %q, want a:Космос", af.Entry[0].ID)
 	}
 }
