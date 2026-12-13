@@ -23,21 +23,22 @@ var errStop = errors.New("stop")
 const accessDeniedText = "❌ У вас нет доступа к этому боту."
 
 type Bot struct {
-	st         *store.Store
-	cv         *covers.Cache
-	cfg        config.Config
-	cache      queryCache
-	perf       *perfCounters
-	fm         *formatter
-	api        *apiClient
-	token      string
-	apiBase    string
-	proxy      string
-	meDone     bool
-	idleReason string
-	mu         sync.Mutex
-	offset     int
-	processing map[string]bool
+	st            *store.Store
+	cv            *covers.Cache
+	cfg           config.Config
+	cache         queryCache
+	perf          *perfCounters
+	fm            *formatter
+	api           *apiClient
+	token         string
+	apiBase       string
+	proxy         string
+	meDone        bool
+	idleReason    string
+	openBotWarned bool
+	mu            sync.Mutex
+	offset        int
+	processing    map[string]bool
 }
 
 func New(st *store.Store, cv *covers.Cache, cfg config.Config) *Bot {
@@ -94,6 +95,14 @@ func (b *Bot) idle(ctx context.Context, reason string) error {
 	}
 }
 
+func (b *Bot) warnOpenBot(bs botSettings) {
+	if len(bs.allowedUsers) > 0 || b.openBotWarned {
+		return
+	}
+	b.openBotWarned = true
+	log.Printf("gosopds: telebot warning: GOSOPDS_TELEBOT_ALLOWED_USERS is empty, the bot is open to everyone")
+}
+
 func (b *Bot) Poll(ctx context.Context) error {
 	for {
 		if ctx.Err() != nil {
@@ -113,6 +122,7 @@ func (b *Bot) Poll(ctx context.Context) error {
 			continue
 		}
 		b.idleReason = ""
+		b.warnOpenBot(bs)
 		b.syncFormatter(bs)
 		if bs.token != b.token || bs.apiBase != b.apiBase || bs.proxy != b.proxy {
 			b.token = bs.token
@@ -193,15 +203,15 @@ func (b *Bot) handleUpdate(ctx context.Context, api *apiClient, bs botSettings, 
 	if u.Message != nil {
 		chatID := u.Message.Chat.ID
 		userID := u.Message.From.ID
+		if !bs.allowed(userID) {
+			log.Printf("gosopds: telebot denied access for user: %d", userID)
+			b.send(api, chatID, accessDeniedText, false, nil)
+			return
+		}
 		recordChat(b.st, chatID, userID)
 		text := strings.TrimSpace(u.Message.Text)
 		if strings.HasPrefix(text, "/") {
 			b.command(api, bs, chatID, userID, text)
-			return
-		}
-		if !bs.allowed(userID) {
-			log.Printf("gosopds: telebot denied access for user: %d", userID)
-			b.send(api, chatID, accessDeniedText, false, nil)
 			return
 		}
 		if text != "" {
