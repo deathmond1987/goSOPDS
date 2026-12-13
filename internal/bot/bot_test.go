@@ -494,7 +494,7 @@ func TestFormatSearchResultsPagination(t *testing.T) {
 	}
 }
 
-func TestFormatSeriesBooksUsesFixedPage(t *testing.T) {
+func TestFormatSeriesBooksUsesConfiguredPageSize(t *testing.T) {
 	f := newFormatter(4, 300)
 	var books []bookInfo
 	for i := 1; i <= 12; i++ {
@@ -504,15 +504,21 @@ func TestFormatSeriesBooksUsesFixedPage(t *testing.T) {
 	if !strings.Contains(res.Text, "📚 <b>Серия: Творения</b>") || !strings.Contains(res.Text, "📖 Книги серии (всего 12):") {
 		t.Fatalf("series header wrong:\n%s", res.Text)
 	}
-	if !strings.Contains(res.Text, "Страница 1 из 2") {
-		t.Fatalf("series footer wrong (page size must be 10):\n%s", res.Text)
+	if !strings.Contains(res.Text, "Страница 1 из 3") {
+		t.Fatalf("series footer must follow booksPerPage:\n%s", res.Text)
 	}
-	if strings.Count(res.Text, "📖 <b>") != 10 {
-		t.Fatalf("series page must hold 10 books:\n%s", res.Text)
+	if strings.Count(res.Text, "📖 <b>") != 4 {
+		t.Fatalf("series page must hold booksPerPage=4 books:\n%s", res.Text)
 	}
-	page1 := f.formatSeriesBooks(books, "Творения", 1, nil)
-	if strings.Count(page1.Text, "📖 <b>") != 2 || page1.HasMorePages {
-		t.Fatalf("last series page wrong:\n%s", page1.Text)
+	if !res.HasMorePages {
+		t.Fatalf("HasMorePages must be true on the first page: %+v", res)
+	}
+	last := f.formatSeriesBooks(books, "Творения", 2, nil)
+	if strings.Count(last.Text, "📖 <b>") != 4 || last.HasMorePages {
+		t.Fatalf("last series page wrong:\n%s", last.Text)
+	}
+	if fallback := newFormatter(0, 300); fallback.booksPerPage != defaultSeriesPage {
+		t.Fatalf("newFormatter fallback = %d, want %d", fallback.booksPerPage, defaultSeriesPage)
 	}
 }
 
@@ -837,30 +843,42 @@ func TestSeriesCallback(t *testing.T) {
 	}
 }
 
-func TestSeriesPaginationQuirk(t *testing.T) {
+func TestSeriesPaginationTextMatchesKeyboard(t *testing.T) {
 	var books []bookInfo
 	for i := 1; i <= 12; i++ {
-		books = append(books, bookInfo{Title: fmt.Sprintf("Книга %02d", i), Serno: i})
+		books = append(books, bookInfo{UID: fmt.Sprintf("%020d", i), Title: fmt.Sprintf("Книга %02d", i), Serno: i})
 	}
 	st, cfg := seedStore(t, defaultBooks)
-	f := newFakeTelegram(t)
-	b := New(st, covers.NewCache(st, cfg), cfg)
 	setSetting(t, st, "GOSOPDS_TELEBOT_BOOKSPERPAGE", "4")
-	ctx := context.Background()
 	bs := loadBotSettings(st, cfg).clampDefaults()
-	api := newAPIClient(f.server.URL, bs.token, "")
-	fm := b.fm
-	fm.booksPerPage = bs.booksPerPage
-	res := fm.formatSeriesBooks(books, "S", 0, nil)
-	rows := fm.createSeriesBooksKeyboard(books, "S", 0)
-	if strings.Count(res.Text, "📖 <b>") != 10 {
-		t.Fatal("series text must use fixed page size 10")
+	fm := newFormatter(bs.booksPerPage, bs.maxAnnotation)
+
+	for page := 0; page < 3; page++ {
+		res := fm.formatSeriesBooks(books, "S", page, nil)
+		rows := fm.createSeriesBooksKeyboard(books, "S", page)
+		var uids []string
+		for _, row := range rows {
+			if len(row) > 0 && strings.HasPrefix(row[0].CallbackData, "book_") {
+				uids = append(uids, strings.TrimPrefix(row[0].CallbackData, "book_"))
+			}
+		}
+		want := books[page*4 : page*4+4]
+		if len(uids) != len(want) {
+			t.Fatalf("page %d: keyboard has %d book buttons, text holds %d",
+				page, len(uids), strings.Count(res.Text, "📖 <b>"))
+		}
+		for i, book := range want {
+			if uids[i] != book.UID {
+				t.Fatalf("page %d: button %d is %s, want %s", page, i, uids[i], book.UID)
+			}
+		}
+		for i, book := range books {
+			onPage := i >= page*4 && i < page*4+4
+			if strings.Contains(res.Text, book.Title) != onPage {
+				t.Fatalf("page %d: text presence of %s wrong", page, book.Title)
+			}
+		}
 	}
-	if len(rows) != 5 {
-		t.Fatalf("series keyboard must use configured booksPerPage, got %d rows", len(rows))
-	}
-	_ = ctx
-	_ = api
 }
 
 func TestUnknownCallback(t *testing.T) {

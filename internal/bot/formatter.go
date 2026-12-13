@@ -490,7 +490,7 @@ func (f *formatter) formatSeriesBooks(seriesBooks []bookInfo, seriesName string,
 	sorted := append([]bookInfo{}, seriesBooks...)
 	sortSeriesBooks(sorted)
 
-	booksPerPage := defaultSeriesPage
+	booksPerPage := f.booksPerPage
 	startIndex, endIndex := pageWindow(len(sorted), page, booksPerPage)
 	booksToShow := sorted[startIndex:endIndex]
 
