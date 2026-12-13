@@ -22,6 +22,7 @@ var clearBuckets = []string{
 	"lookup", "counter",
 	"inp_stamps", "covers", "shelves",
 	"tok", "chars", "ttl", "tuid", "dkey",
+	"torrent", "tgchats",
 }
 
 func Run(ctx context.Context, args []string) error {

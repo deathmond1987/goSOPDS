@@ -155,3 +155,36 @@ func TestUtilRunDispatch(t *testing.T) {
 		t.Errorf("db file: %v", err)
 	}
 }
+
+// BUG-77: util clear — полный сброс индекса — обязан очищать и состояние
+// торрента, и подписки чатов, иначе engine.tick пропускает ресинк.
+func TestUtilClearResetsTorrentAndChats(t *testing.T) {
+	st := testStore(t)
+	err := st.Update(func(tx *bolt.Tx) error {
+		if err := tx.Bucket([]byte("torrent")).Put([]byte("magnet1"), []byte(`{"state":"done"}`)); err != nil {
+			return err
+		}
+		return tx.Bucket([]byte("tgchats")).Put([]byte("-100123"), []byte(`{"chat_id":-100123}`))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clear(st); err != nil {
+		t.Fatal(err)
+	}
+	err = st.View(func(tx *bolt.Tx) error {
+		if n := store.Count(tx, "torrent"); n != 0 {
+			t.Errorf("torrent bucket not cleared: %d keys", n)
+		}
+		if n := store.Count(tx, "tgchats"); n != 0 {
+			t.Errorf("tgchats bucket not cleared: %d keys", n)
+		}
+		if tx.Bucket([]byte("torrent")) == nil || tx.Bucket([]byte("tgchats")) == nil {
+			t.Error("buckets must be recreated after clear")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
