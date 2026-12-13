@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 
@@ -144,6 +145,58 @@ func TestLoadSettingsEnvOverride(t *testing.T) {
 	t.Setenv("GOSOPDS_BOOKTRACKER_ENABLE", "")
 	if s := LoadSettings(st); !s.Enabled {
 		t.Errorf("empty env must not override default true")
+	}
+}
+
+func TestLoadSettingsDBBoolDialect(t *testing.T) {
+	st := newTestStore(t)
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{"true", true}, {"TRUE", true}, {" 1 ", true}, {"yes", true}, {"Yes", true}, {"on", true},
+		{"false", false}, {"FALSE", false}, {"0", false}, {"no", false}, {"off", false},
+		{"", true}, {"мб", true}, {"2", true}, {"enabled", true},
+	} {
+		setSetting(t, st, "GOSOPDS_BOOKTRACKER_ENABLE", tc.value)
+		setSetting(t, st, "GOSOPDS_BOOKTRACKER_NOTIFY", tc.value)
+		s := LoadSettings(st)
+		if s.Enabled != tc.want || s.Notify != tc.want {
+			t.Errorf("DB %q: enabled=%v notify=%v, want %v", tc.value, s.Enabled, s.Notify, tc.want)
+		}
+	}
+}
+
+func TestLoadSettingsIntervalStrict(t *testing.T) {
+	st := newTestStore(t)
+	for _, bad := range []string{"60abc", "90 000", "1e3", "0x40", "60.5", "abc"} {
+		setSetting(t, st, "GOSOPDS_BOOKTRACKER_INTERVAL", bad)
+		if s := LoadSettings(st); s.Interval != defaultInterval {
+			t.Errorf("interval %q = %v, want default %v", bad, s.Interval, defaultInterval)
+		}
+	}
+	setSetting(t, st, "GOSOPDS_BOOKTRACKER_INTERVAL", "900")
+	if s := LoadSettings(st); s.Interval != 900*time.Second {
+		t.Errorf("interval = %v, want %v", s.Interval, 900*time.Second)
+	}
+}
+
+func TestParseIntervalSeconds(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{"60", 60}, {"900", 900}, {" 3600 ", 3600}, {"007", 7},
+	} {
+		got, err := parseIntervalSeconds(tc.raw)
+		if err != nil || got != tc.want {
+			t.Errorf("parseIntervalSeconds(%q) = %d, %v; want %d", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"", "60abc", "90 000", "1e3", "0x40", "60.5", "abc", "0", "-5"} {
+		if got, err := parseIntervalSeconds(bad); err == nil {
+			t.Errorf("parseIntervalSeconds(%q) = %d, want error", bad, got)
+		}
 	}
 }
 

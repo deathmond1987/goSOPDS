@@ -126,8 +126,8 @@ func parseIntervalSeconds(raw string) (int, error) {
 	if raw == "" {
 		return 0, fmt.Errorf("empty")
 	}
-	var n int
-	if _, err := fmt.Sscanf(raw, "%d", &n); err != nil {
+	n, err := strconv.Atoi(raw)
+	if err != nil {
 		return 0, err
 	}
 	if n <= 0 {
@@ -141,9 +141,23 @@ func getBool(b *bolt.Bucket, key string, dst *bool, def bool) {
 	if v := b.Get([]byte(key)); v != nil {
 		var rec store.Setting
 		if json.Unmarshal(v, &rec) == nil {
-			*dst = rec.Value == "true"
+			*dst = softBool(key, rec.Value, def)
 		}
 	}
+}
+
+// softBool — мягкий диалект булевых значений проекта (true/1/yes/on, false/0/no/off,
+// мусор → def + Warn), общий с config.envBool и web.parseBoolSetting.
+func softBool(key, v string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	}
+	slog.Warn("booktracker: некорректное булево значение, использую значение по умолчанию",
+		"key", key, "value", v, "default", def)
+	return def
 }
 
 type PendingUpdate struct {
