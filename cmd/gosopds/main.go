@@ -13,9 +13,8 @@ import (
 	"gosopds/internal/search"
 	"gosopds/internal/serve"
 	"gosopds/internal/util"
+	"gosopds/internal/version"
 )
-
-var version = "0.2.1"
 
 func main() {
 	cmd := "serve"
@@ -43,7 +42,7 @@ func main() {
 	case "bot":
 		err = bot.Run(ctx, args)
 	case "version":
-		fmt.Println("gosopds", version)
+		fmt.Println("gosopds", version.Value)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", cmd)
 		fmt.Fprintln(os.Stderr, "usage: gosopds [command] [args]")

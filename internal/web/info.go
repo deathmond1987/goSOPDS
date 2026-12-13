@@ -10,6 +10,7 @@ import (
 
 	"gosopds/internal/auth"
 	"gosopds/internal/store"
+	"gosopds/internal/version"
 )
 
 type infoStats struct {
@@ -48,7 +49,7 @@ type infoResponse struct {
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	set := loadWebSettings(s.st)
 	resp := infoResponse{
-		Title: set.title, Subtitle: set.subtitle, Version: appVersion,
+		Title: set.title, Subtitle: set.subtitle, Version: version.Value,
 		Auth:     auth.AuthEnabled(s.st),
 		MaxItems: set.maxItems, SplitItems: set.splitItems, DoublesHide: set.doublesHide,
 		Fb2toepub: set.fb2toepubPath != "", Fb2tomobi: set.fb2tomobiPath != "", Nozip: nozipFormats,

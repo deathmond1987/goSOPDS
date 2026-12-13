@@ -22,6 +22,7 @@ import (
 	"gosopds/internal/covers"
 	"gosopds/internal/search"
 	"gosopds/internal/store"
+	"gosopds/internal/version"
 )
 
 const fb2WithAnnotation = `<?xml version="1.0" encoding="utf-8"?>
@@ -981,4 +982,19 @@ func TestBookItemHidesServerPaths(t *testing.T) {
 		t.Fatal("no books in /api/catalog?cat=Lib")
 	}
 	assertNoPaths(t, cbooks[0].(map[string]any), "/api/catalog")
+}
+
+func TestInfoVersionSingleSource(t *testing.T) {
+	old := version.Value
+	version.Value = "9.9.9-test"
+	t.Cleanup(func() { version.Value = old })
+	_, srv := seedStore(t)
+	var info infoResponse
+	decode(t, doGet(t, srv, "/api/info"), &info)
+	if info.Version != "9.9.9-test" {
+		t.Fatalf("info version = %q", info.Version)
+	}
+	if info.Subtitle != "Домашняя библиотека Version 9.9.9-test." {
+		t.Fatalf("info subtitle = %q", info.Subtitle)
+	}
 }

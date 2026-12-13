@@ -8,9 +8,10 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"gosopds/internal/store"
+	"gosopds/internal/version"
 )
 
-const appVersion = "0.2.1"
+var appVersion = version.Value
 
 type webSettings struct {
 	title         string
@@ -24,7 +25,7 @@ type webSettings struct {
 
 func loadWebSettings(st *store.Store) webSettings {
 	s := webSettings{
-		title: "HomeLib", subtitle: "Домашняя библиотека Version " + appVersion + ".",
+		title: "HomeLib", subtitle: "Домашняя библиотека Version " + version.Value + ".",
 		maxItems: 60, splitItems: 300, doublesHide: true,
 	}
 	_ = st.View(func(tx *bolt.Tx) error {
