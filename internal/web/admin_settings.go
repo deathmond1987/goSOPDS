@@ -185,7 +185,7 @@ type adminSettingSaveReq struct {
 
 func (s *Server) adminSettingsSave(w http.ResponseWriter, r *http.Request) {
 	var req adminSettingSaveReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}

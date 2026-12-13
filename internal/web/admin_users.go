@@ -58,7 +58,7 @@ func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 	case http.MethodPost:
 		var req adminUserCreateReq
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := decodeJSONBody(w, r, &req); err != nil {
 			writeErr(w, http.StatusBadRequest, "invalid json")
 			return
 		}
@@ -111,7 +111,7 @@ func (s *Server) handleAdminUsersItem(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		var req adminUserUpdateReq
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := decodeJSONBody(w, r, &req); err != nil {
 			writeErr(w, http.StatusBadRequest, "invalid json")
 			return
 		}

@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -60,7 +59,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req loginReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
@@ -155,7 +154,7 @@ func (s *Server) handleShelves(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req shelfAddReq
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.UID == 0 {
+		if err := decodeJSONBody(w, r, &req); err != nil || req.UID == 0 {
 			writeErr(w, http.StatusBadRequest, "invalid uid")
 			return
 		}

@@ -795,3 +795,14 @@ func TestPeopleTieOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginRejectsOversizedBody(t *testing.T) {
+	_, srv := seedStore(t)
+	body := `{"username":"admin","password":"` + strings.Repeat("a", 2<<20) + `"}`
+	req := httptest.NewRequest("POST", "/api/login", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	newMux(srv).ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d, want 400 (body over limit)", w.Code)
+	}
+}

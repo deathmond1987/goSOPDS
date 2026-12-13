@@ -69,7 +69,7 @@ type adminCatalogCreateReq struct {
 
 func (s *Server) adminCatalogCreate(w http.ResponseWriter, r *http.Request) {
 	var req adminCatalogCreateReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}

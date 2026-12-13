@@ -179,7 +179,7 @@ func adjustAllBooks(tx *bolt.Tx, delta int) {
 
 func (s *Server) adminBookUpdate(w http.ResponseWriter, r *http.Request, uid uint64) {
 	var req adminBookUpdateReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
