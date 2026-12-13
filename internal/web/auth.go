@@ -120,7 +120,7 @@ func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, ttl 
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   r.TLS != nil,
+		Secure:   r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
 	}
 	if ttl > 0 {
 		c.MaxAge = int(ttl.Seconds())

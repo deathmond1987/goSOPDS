@@ -3,6 +3,7 @@ package web
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 
@@ -855,5 +857,38 @@ func TestBookUnavailableAvailZero(t *testing.T) {
 	}
 	if w := doGet(t, srv, "/api/book/1"); w.Code != http.StatusOK {
 		t.Fatalf("code = %d, want 200 (avail=2)", w.Code)
+	}
+}
+
+func TestSessionCookieSecureFlag(t *testing.T) {
+	cases := []struct {
+		name   string
+		xff    string
+		useTLS bool
+		secure bool
+	}{
+		{"plain http", "", false, false},
+		{"xff https behind proxy", "https", false, true},
+		{"xff HTTPS case-insensitive", "HTTPS", false, true},
+		{"direct tls", "", true, true},
+		{"xff http", "http", false, false},
+	}
+	for _, tc := range cases {
+		r := httptest.NewRequest(http.MethodPost, "/api/login", nil)
+		if tc.xff != "" {
+			r.Header.Set("X-Forwarded-Proto", tc.xff)
+		}
+		if tc.useTLS {
+			r.TLS = &tls.ConnectionState{}
+		}
+		w := httptest.NewRecorder()
+		setSessionCookie(w, r, "token", time.Hour)
+		cookies := w.Result().Cookies()
+		if len(cookies) != 1 {
+			t.Fatalf("%s: cookies = %d, want 1", tc.name, len(cookies))
+		}
+		if cookies[0].Secure != tc.secure {
+			t.Fatalf("%s: Secure = %v, want %v", tc.name, cookies[0].Secure, tc.secure)
+		}
 	}
 }
