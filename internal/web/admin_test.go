@@ -547,3 +547,48 @@ func TestScanShedSettingsRegistryAndOverrides(t *testing.T) {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 }
+
+func TestValidateSettingValueMinimums(t *testing.T) {
+	cases := []struct {
+		key string
+		val string
+		ok  bool
+	}{
+		{"GOSOPDS_SCAN_WATCH_INTERVAL", "1", false},
+		{"GOSOPDS_SCAN_WATCH_INTERVAL", "4", false},
+		{"GOSOPDS_SCAN_WATCH_INTERVAL", "5", true},
+		{"GOSOPDS_SCAN_WATCH_INTERVAL", "60", true},
+		{"GOSOPDS_COVER_CACHE_MB", "0", false},
+		{"GOSOPDS_COVER_CACHE_MB", "-1", false},
+		{"GOSOPDS_COVER_CACHE_MB", "512", true},
+		{"GOSOPDS_COVER_EXTRACT_CONCURRENCY", "0", false},
+		{"GOSOPDS_COVER_EXTRACT_CONCURRENCY", "3", true},
+		{"GOSOPDS_MAXITEMS", "0", false},
+		{"GOSOPDS_MAXITEMS", "-5", false},
+		{"GOSOPDS_MAXITEMS", "60", true},
+		{"GOSOPDS_SPLITITEMS", "0", false},
+		{"GOSOPDS_SPLITITEMS", "300", true},
+		{"GOSOPDS_SCAN_WORKERS", "0", true},
+		{"GOSOPDS_SCAN_WORKERS", "4", true},
+	}
+	for _, c := range cases {
+		d := settingDef{Key: c.key, Type: "int"}
+		_, err := validateSettingValue(d, c.val)
+		if c.ok && err != nil {
+			t.Fatalf("%s=%s: unexpected error %v", c.key, c.val, err)
+		}
+		if !c.ok && err == nil {
+			t.Fatalf("%s=%s: expected error", c.key, c.val)
+		}
+	}
+	_, srv := seedStore(t)
+	if w := doReqAdmin(t, srv, http.MethodPut, "/api/admin/settings", map[string]string{"key": "GOSOPDS_SCAN_WATCH_INTERVAL", "value": "1"}); w.Code != http.StatusBadRequest {
+		t.Fatalf("watch interval api code = %d: %s", w.Code, w.Body.String())
+	}
+	if w := doReqAdmin(t, srv, http.MethodPut, "/api/admin/settings", map[string]string{"key": "GOSOPDS_MAXITEMS", "value": "0"}); w.Code != http.StatusBadRequest {
+		t.Fatalf("maxitems api code = %d: %s", w.Code, w.Body.String())
+	}
+	if w := doReqAdmin(t, srv, http.MethodPut, "/api/admin/settings", map[string]string{"key": "GOSOPDS_SCAN_WATCH_INTERVAL", "value": "5"}); w.Code != http.StatusOK {
+		t.Fatalf("watch interval ok code = %d: %s", w.Code, w.Body.String())
+	}
+}

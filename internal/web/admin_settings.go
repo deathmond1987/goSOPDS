@@ -125,6 +125,18 @@ func validateSettingValue(d settingDef, value string) (string, error) {
 		if d.Key == "GOSOPDS_COVER_THUMB_SIZE" && (n < 50 || n > 4000) {
 			return "", errBadValue
 		}
+		if d.Key == "GOSOPDS_COVER_CACHE_MB" && n <= 0 {
+			return "", errBadValue
+		}
+		if d.Key == "GOSOPDS_COVER_EXTRACT_CONCURRENCY" && n <= 0 {
+			return "", errBadValue
+		}
+		if d.Key == "GOSOPDS_SCAN_WATCH_INTERVAL" && n < 5 {
+			return "", errBadValue
+		}
+		if (d.Key == "GOSOPDS_MAXITEMS" || d.Key == "GOSOPDS_SPLITITEMS") && n <= 0 {
+			return "", errBadValue
+		}
 		if d.Key == "GOSOPDS_RUTRACKER_INTERVAL" && n < 60 {
 			return "", errBadValue
 		}
@@ -226,7 +238,11 @@ func (s *Server) adminSettingsSave(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(value) == "" {
 			go s.tr.Stop()
 		} else {
-			go s.tr.Resync(context.Background())
+			syncCtx, cancel := context.WithTimeout(s.ctx, 10*time.Minute)
+			go func() {
+				defer cancel()
+				_ = s.tr.Resync(syncCtx)
+			}()
 		}
 	}
 	respValue := value
