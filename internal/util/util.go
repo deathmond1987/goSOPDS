@@ -20,6 +20,7 @@ var clearBuckets = []string{
 	"authors", "authors_upper", "genres", "series", "series_upper",
 	"lookup", "counter",
 	"inp_stamps", "covers", "shelves",
+	"tok", "chars", "ttl", "tuid", "dkey",
 }
 
 func Run(ctx context.Context, args []string) error {
@@ -88,6 +89,9 @@ func clear(st *store.Store) error {
 		meta := tx.Bucket([]byte("meta"))
 		meta.Put([]byte("next_uid"), []byte("1"))
 		meta.Delete([]byte("last_scan"))
+		meta.Delete([]byte("idx_progress"))
+		meta.Delete([]byte("idx_state"))
+		meta.Delete([]byte("dkey_state"))
 		return store.RebuildNameIndex(tx)
 	})
 }

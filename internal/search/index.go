@@ -166,44 +166,119 @@ func putTitleEntries(tx *bolt.Tx, st, title, docdate string, avail int, uid uint
 	return tx.Bucket([]byte("ttl")).Put(ttlKey(st, uid), ttlValue(docdate, avail))
 }
 
+func indexTokens(tx *bolt.Tx, st string, uid uint64) error {
+	for _, tri := range Trigrams(st) {
+		if err := appendUID(tx, "tok", tri+"\x00", uid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func unindexTokens(tx *bolt.Tx, st string, uid uint64) error {
+	for _, tri := range Trigrams(st) {
+		if err := deleteUID(tx, "tok", tri+"\x00", uid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func charsPrefixes(st string) []string {
+	lc := langCodeOf(st)
+	r := []rune(st)
+	out := make([]string, 0, 3)
+	for l := 1; l <= 3 && l <= len(r); l++ {
+		out = append(out, facetKey(lc, l, string(r[:l]))+"\x00")
+	}
+	return out
+}
+
+func indexChars(tx *bolt.Tx, st string, uid uint64) error {
+	for _, key := range charsPrefixes(st) {
+		if err := appendUID(tx, "chars", key, uid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func unindexChars(tx *bolt.Tx, st string, uid uint64) error {
+	for _, key := range charsPrefixes(st) {
+		if err := deleteUID(tx, "chars", key, uid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readTUID(tx *bolt.Tx, uid uint64) (string, int, bool) {
+	raw := tx.Bucket([]byte("tuid")).Get(store.UIDKey(uid))
+	if raw == nil {
+		return "", 0, false
+	}
+	st, _, avail, ok := parseTuidValue(raw)
+	if !ok {
+		return "", 0, false
+	}
+	return st, avail, true
+}
+
 func IndexBook(tx *bolt.Tx, uid uint64, title, docdate string, avail int) error {
 	st := SearchTitle(title)
 	if avail != 0 {
-		for _, tri := range Trigrams(st) {
-			if err := appendUID(tx, "tok", tri+"\x00", uid); err != nil {
-				return err
-			}
+		if err := indexTokens(tx, st, uid); err != nil {
+			return err
 		}
-		lc := langCodeOf(st)
-		r := []rune(st)
-		for l := 1; l <= 3 && l <= len(r); l++ {
-			key := fmt.Sprintf("%s%d/%d/%s\x00", facetChars, lc, l, string(r[:l]))
-			if err := appendUID(tx, "chars", key, uid); err != nil {
-				return err
-			}
+		if err := indexChars(tx, st, uid); err != nil {
+			return err
 		}
 	}
 	return putTitleEntries(tx, st, title, docdate, avail, uid)
 }
 
 func UpdateBookIndex(tx *bolt.Tx, b store.Book) error {
-	return putTitleEntries(tx, SearchTitle(b.Title), b.Title, b.Docdate, b.Avail, b.UID)
+	st := SearchTitle(b.Title)
+	prevSt, prevAvail, known := readTUID(tx, b.UID)
+	if err := putTitleEntries(tx, st, b.Title, b.Docdate, b.Avail, b.UID); err != nil {
+		return err
+	}
+	if !known {
+		return nil
+	}
+	switch {
+	case prevSt != st:
+		if err := unindexTokens(tx, prevSt, b.UID); err != nil {
+			return err
+		}
+		if err := unindexChars(tx, prevSt, b.UID); err != nil {
+			return err
+		}
+		if b.Avail == 0 {
+			return nil
+		}
+		if err := indexTokens(tx, st, b.UID); err != nil {
+			return err
+		}
+		return indexChars(tx, st, b.UID)
+	case prevAvail == 0:
+		if b.Avail == 0 {
+			return nil
+		}
+		return indexChars(tx, st, b.UID)
+	case b.Avail == 0:
+		return unindexChars(tx, prevSt, b.UID)
+	}
+	return nil
 }
 
 func UnindexBook(tx *bolt.Tx, uid uint64, title string) error {
 	st := SearchTitle(title)
-	for _, tri := range Trigrams(st) {
-		if err := deleteUID(tx, "tok", tri+"\x00", uid); err != nil {
-			return err
-		}
+	if err := unindexTokens(tx, st, uid); err != nil {
+		return err
 	}
-	lc := langCodeOf(st)
-	r := []rune(st)
-	for l := 1; l <= 3 && l <= len(r); l++ {
-		key := fmt.Sprintf("%s%d/%d/%s\x00", facetChars, lc, l, string(r[:l]))
-		if err := deleteUID(tx, "chars", key, uid); err != nil {
-			return err
-		}
+	if err := unindexChars(tx, st, uid); err != nil {
+		return err
 	}
 	if err := tx.Bucket([]byte("dkey")).Delete(dkeyKey(title, uid)); err != nil {
 		return err

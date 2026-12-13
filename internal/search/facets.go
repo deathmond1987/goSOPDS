@@ -86,7 +86,7 @@ func facetGroupsDeep(tx *bolt.Tx, langCode int, chars string, level int) ([]Face
 	counts := make(map[string]int)
 	for _, uid := range uids {
 		bk, ok := store.GetBook(tx, uid)
-		if !ok {
+		if !ok || bk.Avail == 0 {
 			continue
 		}
 		st := SearchTitle(bk.Title)
