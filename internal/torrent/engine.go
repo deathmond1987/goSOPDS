@@ -280,6 +280,10 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 			e.saveState(stateDoc{Status: StatusError, InfoHash: meta.InfoHash, Name: meta.Name, Error: err.Error()})
 			return fmt.Errorf("torrent: place: %w", err)
 		}
+		if err := verifyPlaced(cctx, meta, e.cfg.RootLib, e.log); err != nil {
+			e.saveState(stateDoc{Status: StatusError, InfoHash: meta.InfoHash, Name: meta.Name, Error: err.Error()})
+			return fmt.Errorf("torrent: verify placed: %w", err)
+		}
 	}
 	e.cleanupStaging(staging, meta.InfoHash)
 	if s.prune {
@@ -500,6 +504,60 @@ func readPieceBytes(piecesDir string, layouts []fileLayout, root string, total, 
 	}
 	if covered != int64(len(buf)) {
 		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+func verifyPlaced(ctx context.Context, meta *TorrentInfo, root string, log *slog.Logger) error {
+	numPieces := len(meta.PieceHashes) / 20
+	if numPieces == 0 || meta.PieceLength <= 0 {
+		return nil
+	}
+	layouts := buildLayouts(meta.Files, topDir(meta))
+	changed := make(map[string]bool, len(meta.Changed))
+	for _, rel := range meta.Changed {
+		changed[rel] = true
+	}
+	var hashList []int
+	inList := make([]bool, numPieces)
+	for i := range layouts {
+		l := &layouts[i]
+		if l.Length <= 0 || !changed[l.Rel] {
+			continue
+		}
+		p0 := l.Off / meta.PieceLength
+		p1 := (l.Off + l.Length - 1) / meta.PieceLength
+		for p := p0; p <= p1 && p < int64(numPieces); p++ {
+			if !inList[p] {
+				inList[p] = true
+				hashList = append(hashList, int(p))
+			}
+		}
+	}
+	if len(hashList) == 0 {
+		return nil
+	}
+	fc := newFileCache(root, 8)
+	defer fc.closeAll()
+	scratch := make([]byte, meta.PieceLength)
+	bad := make([]int, 0, 4)
+	for _, p := range hashList {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !hashPiece(fc, layouts, meta.PieceHashes, p, meta.PieceLength, meta.TotalSize, scratch) {
+			bad = append(bad, p)
+		}
+	}
+	if len(bad) > 0 {
+		if log != nil {
+			log.Error("torrent: placed files still mismatch the torrent", "infohash", meta.InfoHash,
+				"pieces", len(bad), "first", bad[0])
+		}
+		return fmt.Errorf("torrent: %d piece(s) mismatch after placement (first: %d)", len(bad), bad[0])
+	}
+	if log != nil {
+		log.Info("torrent: placed files verified", "infohash", meta.InfoHash, "pieces", len(hashList))
 	}
 	return nil
 }

@@ -89,6 +89,7 @@ func (f anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torrent
 		InfoHash:    t.InfoHash().HexString(),
 		PieceLength: info.PieceLength,
 		PieceCount:  len(info.Pieces) / 20,
+		PieceHashes: info.Pieces,
 	}
 	for _, fl := range t.Files() {
 		meta.Files = append(meta.Files, TorrentFile{Path: fl.Path(), Size: fl.Length()})

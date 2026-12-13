@@ -3,6 +3,7 @@ package torrent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -115,10 +116,54 @@ func (s *libStorage) walkStore(dir string) {
 			s.walkStore(filepath.Join(dir, e.Name()))
 			continue
 		}
-		if n, err := strconv.Atoi(e.Name()); err == nil {
-			s.inStore[n] = true
+		n, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
 		}
+		path := filepath.Join(dir, e.Name())
+		want, ok := s.expectedPieceSize(n)
+		if !ok {
+			s.quarantinePiece(path, n, errors.New("piece index out of range"))
+			continue
+		}
+		st, err := os.Stat(path)
+		if err != nil {
+			s.quarantinePiece(path, n, err)
+			continue
+		}
+		if st.Size() != want {
+			s.quarantinePiece(path, n, fmt.Errorf("piece file has %d bytes, want %d", st.Size(), want))
+			continue
+		}
+		s.inStore[n] = true
 	}
+}
+
+func (s *libStorage) expectedPieceSize(idx int) (int64, bool) {
+	if s.pieceLen <= 0 || idx < 0 || int64(idx)*s.pieceLen >= s.total {
+		return 0, false
+	}
+	return pieceLenFor(s.total, s.pieceLen, idx), true
+}
+
+func (s *libStorage) quarantinePiece(path string, idx int, reason error) {
+	bad := path + ".bad"
+	if err := os.Rename(path, bad); err != nil {
+		return
+	}
+	s.log.Warn("torrent: dropped incomplete piece", "piece", idx, "path", bad, "reason", reason)
+}
+
+func (s *libStorage) pieceFileComplete(idx int, f *os.File) bool {
+	want, ok := s.expectedPieceSize(idx)
+	if !ok {
+		return false
+	}
+	st, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return st.Size() == want
 }
 
 func (s *libStorage) closeAll() error {
@@ -166,13 +211,18 @@ func (p *libPiece) ReadAt(b []byte, off int64) (int, error) {
 		if of, err := os.Open(storeFilePath(st.piecesDir, p.idx)); err == nil {
 			f = of
 			st.handles[p.idx] = of
-			st.inStore[p.idx] = true
+			if st.pieceFileComplete(p.idx, of) {
+				st.inStore[p.idx] = true
+			}
 		}
 	}
 	st.mu.Unlock()
 	if f != nil {
 		n, err := f.ReadAt(b, off)
-		if err == nil || err == io.EOF {
+		if err == nil || int64(n) == int64(len(b)) {
+			return n, err
+		}
+		if err != nil && err != io.EOF {
 			return n, err
 		}
 	}
@@ -188,6 +238,7 @@ func (p *libPiece) readLibrary(b []byte, gStart int64) (int, error) {
 	for i := range b {
 		b[i] = 0
 	}
+	covered := int64(0)
 	for i := range st.layouts {
 		l := &st.layouts[i]
 		if l.Length <= 0 {
@@ -210,6 +261,17 @@ func (p *libPiece) readLibrary(b []byte, gStart int64) (int, error) {
 		if int64(n) < ovE-ovS {
 			return n, io.ErrUnexpectedEOF
 		}
+		covered += int64(n)
+	}
+	want := gEnd - gStart
+	if want <= 0 {
+		return 0, io.EOF
+	}
+	if covered != want {
+		return int(covered), io.ErrUnexpectedEOF
+	}
+	if want < int64(len(b)) {
+		return int(want), io.EOF
 	}
 	return len(b), nil
 }
@@ -230,7 +292,6 @@ func (p *libPiece) WriteAt(b []byte, off int64) (int, error) {
 		f = of
 		st.handles[p.idx] = of
 	}
-	st.inStore[p.idx] = true
 	st.mu.Unlock()
 	n, err := f.WriteAt(b, off)
 	if err != nil {
@@ -239,7 +300,30 @@ func (p *libPiece) WriteAt(b []byte, off int64) (int, error) {
 	return n, err
 }
 
-func (p *libPiece) MarkComplete() error { return nil }
+func (p *libPiece) MarkComplete() error {
+	st := p.st
+	st.mu.Lock()
+	f, ok := st.handles[p.idx]
+	st.mu.Unlock()
+	if !ok {
+		of, err := os.Open(storeFilePath(st.piecesDir, p.idx))
+		if err != nil {
+			return fmt.Errorf("torrent: piece %d: %w", p.idx, err)
+		}
+		defer of.Close()
+		f = of
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.pieceFileComplete(p.idx, f) {
+		return fmt.Errorf("torrent: piece %d is not fully written", p.idx)
+	}
+	st.inStore[p.idx] = true
+	return nil
+}
 
 func (p *libPiece) MarkNotComplete() error { return nil }
 

@@ -18,6 +18,7 @@ type TorrentInfo struct {
 	Announce    string
 	PieceLength int64
 	PieceCount  int
+	PieceHashes []byte
 	TotalSize   int64
 	Files       []TorrentFile
 	Changed     []string
