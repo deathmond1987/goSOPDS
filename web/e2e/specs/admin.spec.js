@@ -139,9 +139,11 @@ test('вкладка книги: список и правка с отменой'
   await expect(rows.first()).toBeVisible()
   expect(await rows.count()).toBeGreaterThan(0)
   await rows.first().getByRole('button', { name: 'Правка' }).click()
-  await expect(page.locator('.editcard')).toContainText('Правка книги #')
-  await page.locator('.editcard').getByRole('button', { name: 'Отмена' }).click()
-  await expect(page.locator('.editcard')).toHaveCount(0)
+  const dlg = page.locator('dialog.editdialog')
+  await expect(dlg).toBeVisible()
+  await expect(dlg).toContainText('Правка книги #')
+  await dlg.getByRole('button', { name: 'Отмена' }).click()
+  await expect(dlg).toBeHidden()
 })
 
 test('кнопка «Удалить» во всех вкладках админки оформлена одинаково', async ({ page }) => {
@@ -192,7 +194,7 @@ test('вкладка пользователи: создание и удален�
   await expect(row).toHaveCount(0)
 })
 
-test('правка книги: карточка попадает в поле зрения', async ({ page }) => {
+test('правка книги: модал открывается без прокрутки на низком окне и закрывается сохранением', async ({ page }) => {
   await login(page)
   await page.setViewportSize({ width: 1280, height: 420 })
   await page.goto('/admin?tab=books')
@@ -201,17 +203,34 @@ test('правка книги: карточка попадает в поле з�
   const last = rows.last()
   await last.scrollIntoViewIfNeeded()
   await last.getByRole('button', { name: 'Правка' }).click()
-  const card = page.locator('.editcard')
-  await expect(card).toBeVisible()
-  await expect
-    .poll(
-      async () => {
-        const box = await card.boundingBox()
-        return box !== null && box.y > -2 && box.y < 80
-      },
-      { timeout: 5000 }
-    )
-    .toBe(true)
+  const dlg = page.locator('dialog.editdialog')
+  await expect(dlg).toBeVisible()
+  const box = await dlg.boundingBox()
+  expect(box).not.toBeNull()
+  expect(box.y).toBeGreaterThanOrEqual(0)
+  expect(box.y + box.height).toBeLessThanOrEqual(420)
+  await dlg.locator('input[type="text"]').first().fill('Модалка-правка')
+  await dlg.getByRole('button', { name: 'Сохранить' }).click()
+  await expect(dlg).toBeHidden()
+  await expect(page.locator('table.grid')).toContainText('Модалка-правка')
+})
+
+test('правка книги: Esc и клик по фону закрывают окно без сохранения', async ({ page }) => {
+  await login(page)
+  await page.goto('/admin?tab=books')
+  const rows = page.locator('table.grid tbody tr')
+  await expect(rows.first()).toBeVisible()
+  await rows.first().getByRole('button', { name: 'Правка' }).click()
+  const dlg = page.locator('dialog.editdialog')
+  await expect(dlg).toBeVisible()
+  await dlg.locator('input[type="text"]').first().fill('Не сохранённый заголовок')
+  await page.keyboard.press('Escape')
+  await expect(dlg).toBeHidden()
+  await rows.first().getByRole('button', { name: 'Правка' }).click()
+  await expect(dlg).toBeVisible()
+  await expect(dlg.locator('input[type="text"]').first()).not.toHaveValue('Не сохранённый заголовок')
+  await page.mouse.click(10, 10)
+  await expect(dlg).toBeHidden()
 })
 
 test('кнопки «Правка» и «Удалить» в строке книги одинакового размера', async ({ page }) => {

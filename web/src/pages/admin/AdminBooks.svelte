@@ -11,10 +11,21 @@
   let busy = $state(false)
   let editBusy = $state(false)
   let edit = $state(null)
-  let editCardEl = $state(null)
+  let editErr = $state('')
+  let dlgEl = $state(null)
   let token = 0
   let controller = null
   let searchTimer = null
+
+  $effect(() => {
+    const d = dlgEl
+    if (!d) return
+    if (edit && !d.open) {
+      d.showModal()
+    } else if (!edit && d.open) {
+      d.close()
+    }
+  })
 
   async function load() {
     return fetchPage(searchtype, searchterms, page)
@@ -79,6 +90,7 @@
     msg = ''
     try {
       const d = await api.adminBook(b.uid)
+      editErr = ''
       edit = {
         uid: b.uid,
         title: d.book.title,
@@ -86,7 +98,6 @@
         docdate: d.book.docdate || '',
         avail: d.book.avail,
       }
-      requestAnimationFrame(() => editCardEl?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
     } catch (e) {
       msg = 'Ошибка: ' + e.message
     } finally {
@@ -94,9 +105,19 @@
     }
   }
 
+  function closeEdit() {
+    edit = null
+    editErr = ''
+  }
+
+  function backdropClick(e) {
+    if (e.target === dlgEl) closeEdit()
+  }
+
   async function saveEdit() {
     busy = true
     msg = ''
+    editErr = ''
     try {
       await api.adminSaveBook(edit.uid, {
         title: edit.title,
@@ -106,9 +127,10 @@
       })
       msg = 'Сохранено'
       edit = null
+      editErr = ''
       await load()
     } catch (e) {
-      msg = 'Ошибка: ' + e.message
+      editErr = 'Ошибка: ' + e.message
     } finally {
       busy = false
     }
@@ -153,29 +175,6 @@
 {:else if !data}
   <div class="card">Загрузка...</div>
 {:else}
-  {#if edit}
-    <div class="card editcard" bind:this={editCardEl}>
-      <h3>Правка книги #{edit.uid}</h3>
-      <label>Заголовок
-        <input type="text" size="60" bind:value={edit.title} disabled={busy} />
-      </label>
-      <label>Дата
-        <input type="text" size="12" bind:value={edit.docdate} disabled={busy} placeholder="2020-01-01" />
-      </label>
-      <label>Доступность
-        <select bind:value={edit.avail} disabled={busy}>
-          <option value={2}>2 — есть</option>
-          <option value={1}>1 — есть (просто)</option>
-          <option value={0}>0 — удалена</option>
-        </select>
-      </label>
-      <label>Аннотация
-        <textarea rows="6" bind:value={edit.annotation} disabled={busy}></textarea>
-      </label>
-      <button onclick={saveEdit} disabled={busy}>Сохранить</button>
-      <button onclick={() => { edit = null }} disabled={busy} class="ghost">Отмена</button>
-    </div>
-  {/if}
   <table class="grid">
     <thead>
       <tr>
@@ -222,9 +221,55 @@
   </div>
 {/if}
 
+<dialog bind:this={dlgEl} class="editdialog" onclose={closeEdit} onclick={backdropClick}>
+  {#if edit}
+    <h3>Правка книги #{edit.uid}</h3>
+    <label>Заголовок
+      <input type="text" class="title" autofocus bind:value={edit.title} disabled={busy} />
+    </label>
+    <label>Дата
+      <input type="text" size="12" bind:value={edit.docdate} disabled={busy} placeholder="2020-01-01" />
+    </label>
+    <label>Доступность
+      <select bind:value={edit.avail} disabled={busy}>
+        <option value={2}>2 — есть</option>
+        <option value={1}>1 — есть (просто)</option>
+        <option value={0}>0 — удалена</option>
+      </select>
+    </label>
+    <label>Аннотация
+      <textarea rows="6" bind:value={edit.annotation} disabled={busy}></textarea>
+    </label>
+    {#if editErr}
+      <p class="editerr">{editErr}</p>
+    {/if}
+    <div class="editbtns">
+      <button onclick={saveEdit} disabled={busy}>Сохранить</button>
+      <button onclick={closeEdit} disabled={busy} class="ghost">Отмена</button>
+    </div>
+  {/if}
+</dialog>
+
 <style>
-  .editcard label { display: block; margin: 0.4rem 0; }
-  .editcard textarea { width: 100%; }
+  .editdialog {
+    background: var(--card);
+    color: var(--fg);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius);
+    padding: 1.1rem 1.25rem;
+    max-width: min(92vw, 640px);
+    max-height: 90vh;
+    overflow: auto;
+    box-shadow: var(--shadow-lg);
+  }
+  .editdialog::backdrop {
+    background: rgb(0 0 0 / 0.45);
+  }
+  .editdialog label { display: block; margin: 0.4rem 0; }
+  .editdialog .title { width: 100%; box-sizing: border-box; }
+  .editdialog textarea { width: 100%; box-sizing: border-box; }
+  .editerr { color: var(--danger); }
+  .editbtns { margin-top: 0.8rem; display: flex; gap: 0.5rem; }
   button.ghost { background: transparent; color: inherit; }
   .badge.ok { color: var(--accent); }
   .small { font-size: 0.8rem; }
