@@ -960,8 +960,12 @@ func TestDownloadBookErrors(t *testing.T) {
 	})
 	bs = loadBotSettings(b.st, b.cfg).clampDefaults()
 	b.handleUpdate(ctx, api, bs, cbUpdate(2, 100, 50, 100, "book_"+string(store.UIDKey(1))))
-	if !contains(texts(f.snapshot(), "sendMessage"), "❌ Ошибка при отправке файла: Файл слишком большой") {
-		t.Fatalf("oversize message missing: %q", texts(f.snapshot(), "sendMessage"))
+	edits = texts(f.snapshot(), "editMessageText")
+	if !contains(edits, "❌ Файл слишком большой") || contains(edits, "Ошибка при отправке файла") {
+		t.Fatalf("oversize message wrong: %q", edits)
+	}
+	if n := len(callsOf(f.snapshot(), "sendDocument")); n != 0 {
+		t.Fatalf("oversized file must not be uploaded, got %d sendDocument calls", n)
 	}
 }
 

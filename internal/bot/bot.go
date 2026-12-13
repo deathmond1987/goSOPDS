@@ -641,6 +641,11 @@ func (b *Bot) downloadBook(ctx context.Context, api *apiClient, bs botSettings, 
 		b.edit(api, chatID, loadingID, "❌ Ошибка при получении информации о книге: 404 Файл не найден", false, nil)
 		return
 	}
+	if size, serr := covers.SourceSize(bk, b.cfg.RootLib); serr == nil && size > bs.maxFileSize {
+		b.edit(api, chatID, loadingID, fmt.Sprintf("❌ Файл слишком большой (%s). Максимальный размер: %s",
+			formatFileSize(size), formatFileSize(bs.maxFileSize)), false, nil)
+		return
+	}
 	data, filename, mime, err := b.bookFile(uid)
 	if err != nil {
 		message := fmt.Sprintf("❌ Ошибка при получении файла: %v", err)

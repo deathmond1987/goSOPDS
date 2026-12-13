@@ -1,6 +1,7 @@
 package covers
 
 import (
+	"archive/zip"
 	"os"
 
 	bolt "go.etcd.io/bbolt"
@@ -16,6 +17,36 @@ func ReadSource(b store.Book, root string) ([]byte, error) {
 	}
 	data, _, err := readZipEntryFile(archivePath, entryName)
 	return data, err
+}
+
+func SourceSize(b store.Book, root string) (int64, error) {
+	plainPath, archivePath, entryName := ResolveSource(b, root)
+	if plainPath != "" {
+		fi, err := os.Stat(plainPath)
+		if err != nil {
+			return 0, err
+		}
+		return fi.Size(), nil
+	}
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	zr, err := zip.NewReader(f, fi.Size())
+	if err != nil {
+		return 0, err
+	}
+	for _, zf := range zr.File {
+		if zf.Name == entryName {
+			return int64(zf.UncompressedSize64), nil
+		}
+	}
+	return 0, os.ErrNotExist
 }
 
 func EnsureAnnotations(st *store.Store, root string, books []store.Book) {
