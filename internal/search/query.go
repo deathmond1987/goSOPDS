@@ -550,7 +550,7 @@ func pageSlice(all []store.Book, page, limit int) ([]store.Book, int) {
 	return all[start:end], page
 }
 
-func m2mBooks(tx *bolt.Tx, bucket string, key string) ([]store.Book, error) {
+func m2mBooks(tx *bolt.Tx, bucket string, key string, filterAvail bool) ([]store.Book, error) {
 	prefix := []byte(key + "\x00")
 	var out []store.Book
 	c := tx.Bucket([]byte(bucket)).Cursor()
@@ -559,7 +559,7 @@ func m2mBooks(tx *bolt.Tx, bucket string, key string) ([]store.Book, error) {
 		if err != nil {
 			continue
 		}
-		if b, ok := store.GetBook(tx, uid); ok {
+		if b, ok := store.GetBook(tx, uid); ok && (!filterAvail || b.Avail != 0) {
 			out = append(out, b)
 		}
 	}
@@ -583,9 +583,9 @@ func CountLive(tx *bolt.Tx, bucket, name string) int {
 	return n
 }
 
-func SearchBooksByAuthor(tx *bolt.Tx, name string) ([]store.Book, error) {
+func searchBooksByAuthor(tx *bolt.Tx, name string, filterAvail bool) ([]store.Book, error) {
 	trimmed := strings.TrimSpace(name)
-	books, err := m2mBooks(tx, "author_books", trimmed)
+	books, err := m2mBooks(tx, "author_books", trimmed, filterAvail)
 	if err != nil {
 		return nil, err
 	}
@@ -598,7 +598,7 @@ func SearchBooksByAuthor(tx *bolt.Tx, name string) ([]store.Book, error) {
 		if !strings.EqualFold(strings.TrimSpace(key), trimmed) {
 			continue
 		}
-		more, err := m2mBooks(tx, "author_books", key)
+		more, err := m2mBooks(tx, "author_books", key, filterAvail)
 		if err != nil {
 			return nil, err
 		}
@@ -608,11 +608,19 @@ func SearchBooksByAuthor(tx *bolt.Tx, name string) ([]store.Book, error) {
 	return books, nil
 }
 
-func SearchBooksByGenre(tx *bolt.Tx, genre string) ([]store.Book, error) {
-	return m2mBooks(tx, "genre_books", genre)
+func SearchBooksByAuthor(tx *bolt.Tx, name string) ([]store.Book, error) {
+	return searchBooksByAuthor(tx, name, true)
 }
 
-func SearchBooksBySeries(tx *bolt.Tx, series string) ([]store.Book, error) {
+func searchBooksByGenre(tx *bolt.Tx, genre string, filterAvail bool) ([]store.Book, error) {
+	return m2mBooks(tx, "genre_books", genre, filterAvail)
+}
+
+func SearchBooksByGenre(tx *bolt.Tx, genre string) ([]store.Book, error) {
+	return searchBooksByGenre(tx, genre, true)
+}
+
+func searchBooksBySeries(tx *bolt.Tx, series string, filterAvail bool) ([]store.Book, error) {
 	prefix := []byte(series + "\x00")
 	type item struct {
 		b   store.Book
@@ -626,7 +634,7 @@ func SearchBooksBySeries(tx *bolt.Tx, series string) ([]store.Book, error) {
 		if err != nil {
 			continue
 		}
-		if b, ok := store.GetBook(tx, uid); ok {
+		if b, ok := store.GetBook(tx, uid); ok && (!filterAvail || b.Avail != 0) {
 			sno, _ := strconv.Atoi(string(v))
 			items = append(items, item{b: b, sno: sno})
 		}
@@ -649,6 +657,10 @@ func SearchBooksBySeries(tx *bolt.Tx, series string) ([]store.Book, error) {
 		out = append(out, it.b)
 	}
 	return out, nil
+}
+
+func SearchBooksBySeries(tx *bolt.Tx, series string) ([]store.Book, error) {
+	return searchBooksBySeries(tx, series, true)
 }
 
 func filterAvailBooks(books []store.Book) []store.Book {
@@ -682,12 +694,9 @@ func searchGenrePage(tx *bolt.Tx, genre string, page, limit int, filterAvail boo
 		sel, page := pageSliceHits(hits, page, limit)
 		return fetchHits(tx, sel), len(hits), page, nil
 	}
-	books, err := SearchBooksByGenre(tx, genre)
+	books, err := searchBooksByGenre(tx, genre, filterAvail)
 	if err != nil {
 		return nil, 0, 0, err
-	}
-	if filterAvail {
-		books = filterAvailBooks(books)
 	}
 	sel, page := pageSlice(books, page, limit)
 	return sel, len(books), page, nil
@@ -725,12 +734,9 @@ func searchAuthorPage(tx *bolt.Tx, name string, page, limit int, filterAvail boo
 		sel, page := pageSliceHits(hits, page, limit)
 		return fetchHits(tx, sel), len(hits), page, nil
 	}
-	books, err := SearchBooksByAuthor(tx, trimmed)
+	books, err := searchBooksByAuthor(tx, trimmed, filterAvail)
 	if err != nil {
 		return nil, 0, 0, err
-	}
-	if filterAvail {
-		books = filterAvailBooks(books)
 	}
 	sel, page := pageSlice(books, page, limit)
 	return sel, len(books), page, nil
@@ -814,12 +820,9 @@ func searchSeriesPage(tx *bolt.Tx, series string, page, limit int, filterAvail b
 		}
 		return fetchHits(tx, hits), total, page, nil
 	}
-	books, err := SearchBooksBySeries(tx, series)
+	books, err := searchBooksBySeries(tx, series, filterAvail)
 	if err != nil {
 		return nil, 0, 0, err
-	}
-	if filterAvail {
-		books = filterAvailBooks(books)
 	}
 	sel, page := pageSlice(books, page, limit)
 	return sel, len(books), page, nil

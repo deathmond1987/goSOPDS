@@ -430,9 +430,9 @@ func TestM2MSearch(t *testing.T) {
 	st := newTestStore(t)
 	err := st.Update(func(tx *bolt.Tx) error {
 		for _, b := range []store.Book{
-			{UID: 1, Title: "Война и мир", Docdate: "2020-01-01"},
-			{UID: 2, Title: "Анна Каренина", Docdate: "2021-01-01"},
-			{UID: 3, Title: "Воскресение", Docdate: "2019-01-01"},
+			{UID: 1, Title: "Война и мир", Docdate: "2020-01-01", Avail: 2},
+			{UID: 2, Title: "Анна Каренина", Docdate: "2021-01-01", Avail: 2},
+			{UID: 3, Title: "Воскресение", Docdate: "2019-01-01", Avail: 2},
 		} {
 			if err := store.PutBook(tx, b); err != nil {
 				return err

@@ -86,6 +86,7 @@ func query(args []string) error {
 	if err != nil {
 		return err
 	}
+	books = filterAvailBooks(books)
 	for _, b := range books {
 		fmt.Printf("%d\t%d\t%s\t%s\n", b.UID, b.LangCode, b.Docdate, b.Title)
 	}
