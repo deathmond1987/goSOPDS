@@ -400,6 +400,28 @@ func (f *formatter) formatAuthorSeriesInfo(items []seriesItem) string {
 	return sb.String() + "\n"
 }
 
+func pageWindow(total, page, perPage int) (int, int) {
+	if perPage <= 0 {
+		perPage = 1
+	}
+	pages := (total + perPage - 1) / perPage
+	if pages <= 0 {
+		return 0, 0
+	}
+	if page < 0 {
+		page = 0
+	}
+	if page >= pages {
+		page = pages - 1
+	}
+	start := page * perPage
+	end := start + perPage
+	if end > total {
+		end = total
+	}
+	return start, end
+}
+
 func (f *formatter) formatSearchResults(results []searchResultItem, searchType, query string, page int, genreMap map[string]string) formattedResult {
 	var message strings.Builder
 	booksPerPage := f.booksPerPage
@@ -416,11 +438,7 @@ func (f *formatter) formatSearchResults(results []searchResultItem, searchType, 
 
 	allBooks := f.allBooks(grouped)
 	if len(allBooks) > 0 {
-		startIndex := page * booksPerPage
-		endIndex := startIndex + booksPerPage
-		if endIndex > len(allBooks) {
-			endIndex = len(allBooks)
-		}
+		startIndex, endIndex := pageWindow(len(allBooks), page, booksPerPage)
 		booksToShow := allBooks[startIndex:endIndex]
 
 		message.WriteString(fmt.Sprintf("\n📚 <b>Найденные книги (%d-%d из %d):</b>\n\n", startIndex+1, endIndex, len(allBooks)))
@@ -473,11 +491,7 @@ func (f *formatter) formatSeriesBooks(seriesBooks []bookInfo, seriesName string,
 	sortSeriesBooks(sorted)
 
 	booksPerPage := defaultSeriesPage
-	startIndex := page * booksPerPage
-	endIndex := startIndex + booksPerPage
-	if endIndex > len(sorted) {
-		endIndex = len(sorted)
-	}
+	startIndex, endIndex := pageWindow(len(sorted), page, booksPerPage)
 	booksToShow := sorted[startIndex:endIndex]
 
 	var message strings.Builder
@@ -524,11 +538,7 @@ func (f *formatter) createInlineKeyboard(results []searchResultItem, page int, q
 	grouped := f.groupResultsByType(results)
 	allBooks := f.allBooks(grouped)
 	booksPerPage := f.booksPerPage
-	startIndex := page * booksPerPage
-	endIndex := startIndex + booksPerPage
-	if endIndex > len(allBooks) {
-		endIndex = len(allBooks)
-	}
+	startIndex, endIndex := pageWindow(len(allBooks), page, booksPerPage)
 	booksToShow := allBooks[startIndex:endIndex]
 	for i := range booksToShow {
 		keyboard = append(keyboard, []inlineButton{f.createBookButton(booksToShow[i], startIndex+i+1)})
@@ -556,11 +566,7 @@ func (f *formatter) createSeriesBooksKeyboard(seriesBooks []bookInfo, seriesName
 
 	var keyboard [][]inlineButton
 	booksPerPage := f.booksPerPage
-	startIndex := page * booksPerPage
-	endIndex := startIndex + booksPerPage
-	if endIndex > len(sorted) {
-		endIndex = len(sorted)
-	}
+	startIndex, endIndex := pageWindow(len(sorted), page, booksPerPage)
 	booksToShow := sorted[startIndex:endIndex]
 	for i := range booksToShow {
 		keyboard = append(keyboard, []inlineButton{f.createBookButton(booksToShow[i], startIndex+i+1)})

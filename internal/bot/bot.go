@@ -148,7 +148,7 @@ func (b *Bot) Poll(ctx context.Context) error {
 		}
 		for _, u := range updates {
 			b.setOffset(u.UpdateID + 1)
-			b.handleUpdate(ctx, api, bs, u)
+			b.handleUpdateSafe(ctx, api, bs, u)
 		}
 		if len(updates) == 0 {
 			select {
@@ -177,6 +177,15 @@ func (b *Bot) setOffset(v int) {
 func (b *Bot) syncFormatter(bs botSettings) {
 	b.fm.booksPerPage = bs.booksPerPage
 	b.fm.maxAnnotation = bs.maxAnnotation
+}
+
+func (b *Bot) handleUpdateSafe(ctx context.Context, api *apiClient, bs botSettings, u tgUpdate) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("gosopds: telebot update %d crashed: %v", u.UpdateID, r)
+		}
+	}()
+	b.handleUpdate(ctx, api, bs, u)
 }
 
 func (b *Bot) handleUpdate(ctx context.Context, api *apiClient, bs botSettings, u tgUpdate) {
