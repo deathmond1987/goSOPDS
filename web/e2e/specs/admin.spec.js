@@ -269,3 +269,17 @@ test('секретная настройка: после сохранения п�
   await expect(row.locator('.secretset')).toHaveCount(0)
   await expect(input).toHaveAttribute('placeholder', 'не задан')
 })
+
+test('прокси: значение отображается открыто (не секрет)', async ({ page }) => {
+  await login(page)
+  await page.goto('/admin?tab=proxy')
+  const row = page.locator('table.grid tbody tr').filter({ hasText: 'GOSOPDS_PROXY' })
+  const input = row.locator('input')
+  await expect(input).toHaveAttribute('type', 'text')
+  await input.fill('socks5://127.0.0.1:1080')
+  await row.getByRole('button', { name: 'Сохранить' }).click()
+  await expect(page.getByText('Сохранено: GOSOPDS_PROXY')).toBeVisible()
+  await expect(input).toHaveValue('socks5://127.0.0.1:1080')
+  await row.getByRole('button', { name: 'Сброс' }).click()
+  await expect(page.getByText('Сброшен default: GOSOPDS_PROXY')).toBeVisible()
+})

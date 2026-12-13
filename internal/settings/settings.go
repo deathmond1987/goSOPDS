@@ -53,7 +53,7 @@ var Registry = []Def{
 	{Key: "GOSOPDS_TELEBOT_ENABLE", Default: "true", Type: "bool", Desc: "Запускать Telegram-бота в процессе serve"},
 	{Key: "GOSOPDS_TELEBOT_API_TOKEN", Default: "", Type: "string", Secret: true, Desc: "Токен Telegram-бота (пусто — бот ждёт токен и не отвечает)"},
 	{Key: "GOSOPDS_TELEBOT_API_BASE", Default: "https://api.telegram.org", Type: "string", Desc: "База Telegram Bot API"},
-	{Key: "GOSOPDS_PROXY", Default: "", Type: "string", Desc: "Общий прокси: telegram-бот и торрент (DHT и uTP — только socks5): http://, https://, socks5://, socks5h:// [user:pass@]host[:port]", Secret: true},
+	{Key: "GOSOPDS_PROXY", Default: "", Type: "string", Desc: "Общий прокси: telegram-бот и торрент (DHT и uTP — только socks5): http://, https://, socks5://, socks5h:// [user:pass@]host[:port]"},
 	{Key: "GOSOPDS_TELEBOT_ALLOWED_USERS", Default: "", Type: "string", Desc: "ID пользователей через запятую (пусто — доступ всем)"},
 	{Key: "GOSOPDS_TELEBOT_MAXSEARCHRESULTS", Default: "10", Type: "int", Desc: "Книг на тип совпадения в выдаче бота"},
 	{Key: "GOSOPDS_TELEBOT_BOOKSPERPAGE", Default: "10", Type: "int", Desc: "Книг на страницу выдачи бота"},
