@@ -55,7 +55,10 @@ func newPaginator(d1Count, d2Count, pageNum, maxItems int) paginator {
 	d2Max := maxItems - p.d1LastPos + p.d1FirstPos
 	p.d2FirstPos = clamp(d2Max*(pageNum-1), d2Count)
 	p.d2LastPos = clamp(d2Max*pageNum-1, d2Count)
-	p.numPages = (d1Count+d2Count)/maxItems + 1
+	p.numPages = (d1Count + d2Count + maxItems - 1) / maxItems
+	if p.numPages < 1 {
+		p.numPages = 1
+	}
 	p.hasPrevious = pageNum > 1
 	p.hasNext = pageNum < p.numPages
 	p.previousPageNumber = pageNum - 1

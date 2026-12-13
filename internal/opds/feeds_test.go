@@ -585,9 +585,67 @@ func TestSearchTypes(t *testing.T) {
 
 func TestSearchPagination(t *testing.T) {
 	st, srv := seedStore(t)
+	setSetting(t, st, "GOSOPDS_MAXITEMS", "2")
+	f := mustFeed(t, doGet(t, srv, "/opds/v2/search/books/g/classic/"))
+	if len(f.Entry) != 2 {
+		t.Fatalf("page1 entries = %d", len(f.Entry))
+	}
+	var next, prev string
+	for _, l := range f.Link {
+		if l.Rel == "next" {
+			next = l.Href
+		}
+		if l.Rel == "prev" {
+			prev = l.Href
+		}
+	}
+	// count == maxItems must be exactly one page: no link to a phantom page.
+	if next != "" || prev != "" {
+		t.Fatalf("page1 links next=%q prev=%q, want both empty", next, prev)
+	}
+	f = mustFeed(t, doGet(t, srv, "/opds/v2/search/books/g/classic/2/"))
+	// A direct request past the last page clamps to the last item and has no next.
+	if len(f.Entry) != 1 {
+		t.Fatalf("page2 entries = %d (want 1, clamped last item)", len(f.Entry))
+	}
+	var next2 string
+	for _, l := range f.Link {
+		if l.Rel == "next" {
+			next2 = l.Href
+		}
+	}
+	if next2 != "" {
+		t.Fatalf("page2 must not have next, got %q", next2)
+	}
+}
+
+func TestSearchPaginationMultiPage(t *testing.T) {
+	st, srv := seedStore(t)
+	setSetting(t, st, "GOSOPDS_MAXITEMS", "2")
 	err := st.Update(func(tx *bolt.Tx) error {
-		raw, _ := json.Marshal(store.Setting{Value: "2", UpdateTime: "2026-01-01T00:00:00Z"})
-		return tx.Bucket([]byte("settings")).Put([]byte("GOSOPDS_MAXITEMS"), raw)
+		b := store.Book{
+			UID:          7,
+			Filename:     "book7.fb2",
+			Path:         "Lib/book7.fb2",
+			Catalog:      "Lib",
+			Ext:          "fb2",
+			Title:        "Преступление и наказание",
+			Docdate:      "2020-01-01",
+			LangCode:     1,
+			Filesize:     1500,
+			CatType:      store.CatInp,
+			Avail:        2,
+			Registerdate: "2026-01-01T00:00:00Z",
+			Genres:       []string{"classic"},
+		}
+		if err := store.PutBook(tx, b); err != nil {
+			return err
+		}
+		uidKey := string(store.UIDKey(7))
+		if err := tx.Bucket([]byte("genre_books")).Put([]byte("classic\x00"+uidKey), []byte{}); err != nil {
+			return err
+		}
+		return store.IncLookup(tx, "G:classic")
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -605,22 +663,30 @@ func TestSearchPagination(t *testing.T) {
 			prev = l.Href
 		}
 	}
-	if !strings.Contains(next, "/2/") || prev != "" {
-		t.Fatalf("page1 links next=%q prev=%q", next, prev)
+	if prev != "" {
+		t.Fatalf("page1 prev = %q, want empty", prev)
+	}
+	if !strings.HasSuffix(next, "/2/") {
+		t.Fatalf("page1 next = %q, want .../2/", next)
 	}
 	f = mustFeed(t, doGet(t, srv, "/opds/v2/search/books/g/classic/2/"))
-	// as-is quirk: clamp keeps the last item, page 2 repeats it; numPages = 2/2+1 = 2.
-	if len(f.Entry) != 1 {
-		t.Fatalf("page2 entries = %d (want 1, as-is overlap quirk)", len(f.Entry))
+	if len(f.Entry) != 1 || f.Entry[0].Title != "Преступление и наказание" {
+		t.Fatalf("page2 entries = %+v, want only the 3rd book", f.Entry)
 	}
-	var next2 string
+	var next2, prev2 string
 	for _, l := range f.Link {
 		if l.Rel == "next" {
 			next2 = l.Href
 		}
+		if l.Rel == "prev" {
+			prev2 = l.Href
+		}
 	}
 	if next2 != "" {
 		t.Fatalf("page2 must not have next, got %q", next2)
+	}
+	if !strings.HasSuffix(prev2, "/1/") {
+		t.Fatalf("page2 prev = %q, want .../1/", prev2)
 	}
 }
 
