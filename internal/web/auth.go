@@ -58,6 +58,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	ip := clientIP(r)
+	if s.loginLimiter.blocked(ip) {
+		writeErr(w, http.StatusTooManyRequests, "too many attempts")
+		return
+	}
 	var req loginReq
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -65,9 +70,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	u, ok := auth.Authenticate(s.st, strings.TrimSpace(req.Username), req.Password)
 	if !ok {
+		s.loginLimiter.fail(ip)
 		writeErr(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
+	s.loginLimiter.reset(ip)
 	token, err := auth.CreateSession(s.st, u.Username)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "session error")

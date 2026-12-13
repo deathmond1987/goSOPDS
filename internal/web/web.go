@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"gosopds/internal/config"
 	"gosopds/internal/covers"
@@ -12,15 +13,16 @@ import (
 )
 
 type Server struct {
-	st  *store.Store
-	cv  *covers.Cache
-	cfg config.Config
-	tr  *torrent.Engine
-	rt  *rutracker.Watcher
+	st           *store.Store
+	cv           *covers.Cache
+	cfg          config.Config
+	tr           *torrent.Engine
+	rt           *rutracker.Watcher
+	loginLimiter *attemptLimiter
 }
 
 func NewServer(st *store.Store, cv *covers.Cache, cfg config.Config) *Server {
-	return &Server{st: st, cv: cv, cfg: cfg}
+	return &Server{st: st, cv: cv, cfg: cfg, loginLimiter: newAttemptLimiter(10, 15*time.Minute)}
 }
 
 func (s *Server) SetTorrentEngine(e *torrent.Engine) { s.tr = e }
