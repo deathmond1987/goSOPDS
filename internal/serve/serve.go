@@ -106,6 +106,16 @@ func Run(ctx context.Context, args []string) error {
 	if _, err := c.AddFunc(spec, func() { runScan("cron") }); err != nil {
 		log.Error("scheduler disabled: bad spec", "spec", spec, "error", err)
 	} else {
+		if _, err := c.AddFunc("@daily", func() {
+			n, err := auth.PurgeSessions(st)
+			if err != nil {
+				log.Warn("session purge failed", "error", err)
+			} else if n > 0 {
+				log.Info("purged expired sessions", "count", n)
+			}
+		}); err != nil {
+			log.Error("session purge job rejected", "error", err)
+		}
 		c.Start()
 		defer c.Stop()
 		log.Info("scan scheduler started", "spec", spec)

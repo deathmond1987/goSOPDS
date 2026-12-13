@@ -141,16 +141,83 @@ func TestSessions(t *testing.T) {
 	if _, ok := SessionUser(st, "tok-expired"); ok {
 		t.Fatal("expired session accepted")
 	}
-	var gone bool
+	var present bool
 	_ = st.View(func(tx *bolt.Tx) error {
-		gone = tx.Bucket([]byte("sessions")).Get([]byte("tok-expired")) == nil
+		present = tx.Bucket([]byte("sessions")).Get([]byte("tok-expired")) != nil
 		return nil
 	})
-	if !gone {
-		t.Fatal("expired session not deleted lazily")
+	if !present {
+		t.Fatal("expired session deleted without purge")
 	}
 	if _, ok := SessionUser(st, "tok-fresh"); !ok {
 		t.Fatal("fresh session rejected")
+	}
+	n, err := PurgeSessions(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("purged = %d, want 1", n)
+	}
+	_ = st.View(func(tx *bolt.Tx) error {
+		if tx.Bucket([]byte("sessions")).Get([]byte("tok-expired")) != nil {
+			t.Fatal("expired session not purged")
+		}
+		return nil
+	})
+	if _, ok := SessionUser(st, "tok-fresh"); !ok {
+		t.Fatal("fresh session rejected after purge")
+	}
+}
+
+func TestPurgeSessions(t *testing.T) {
+	st := testStore(t)
+	if _, err := EnsureUser(st, "reader", "secret1", false); err != nil {
+		t.Fatal(err)
+	}
+	expired := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	err := st.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("sessions"))
+		raw, _ := json.Marshal(sessionRec{Username: "reader", Created: expired, Expires: expired})
+		if err := b.Put([]byte("s-expired"), raw); err != nil {
+			return err
+		}
+		if err := b.Put([]byte("s-broken"), []byte("not-json")); err != nil {
+			return err
+		}
+		raw, _ = json.Marshal(sessionRec{Username: "reader", Created: future, Expires: future})
+		return b.Put([]byte("s-fresh"), raw)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := PurgeSessions(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("purged = %d, want 2", n)
+	}
+	err = st.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("sessions"))
+		if b.Get([]byte("s-expired")) != nil || b.Get([]byte("s-broken")) != nil {
+			t.Fatal("expired/broken session survived purge")
+		}
+		if b.Get([]byte("s-fresh")) == nil {
+			t.Fatal("fresh session purged")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := CreateSession(st, "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := SessionUser(st, tok); !ok {
+		t.Fatal("session rejected after purge")
 	}
 }
 

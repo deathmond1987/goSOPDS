@@ -188,7 +188,7 @@ func CreateSession(st *store.Store, username string) (string, error) {
 func sessionLookup(st *store.Store, token string) (string, bool) {
 	var name string
 	var ok bool
-	_ = st.Update(func(tx *bolt.Tx) error {
+	_ = st.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("sessions"))
 		raw := b.Get([]byte(token))
 		if raw == nil {
@@ -196,18 +196,39 @@ func sessionLookup(st *store.Store, token string) (string, bool) {
 		}
 		var rec sessionRec
 		if json.Unmarshal(raw, &rec) != nil {
-			_ = b.Delete([]byte(token))
 			return nil
 		}
 		exp, err := time.Parse(time.RFC3339, rec.Expires)
 		if err != nil || time.Now().UTC().After(exp) {
-			_ = b.Delete([]byte(token))
 			return nil
 		}
 		name, ok = rec.Username, true
 		return nil
 	})
 	return name, ok
+}
+
+func PurgeSessions(st *store.Store) (int, error) {
+	var n int
+	err := st.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("sessions"))
+		now := time.Now().UTC()
+		return b.ForEach(func(k, v []byte) error {
+			expired := true
+			var rec sessionRec
+			if json.Unmarshal(v, &rec) == nil {
+				if exp, err := time.Parse(time.RFC3339, rec.Expires); err == nil {
+					expired = now.After(exp)
+				}
+			}
+			if expired {
+				n++
+				return b.Delete(k)
+			}
+			return nil
+		})
+	})
+	return n, err
 }
 
 func SessionUser(st *store.Store, token string) (string, bool) {
