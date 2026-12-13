@@ -52,6 +52,10 @@ func (f anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torrent
 	cfg.NoUpload = true
 	cfg.NoDHT = false
 	cfg.Seed = false
+	// Прокси намеренно покрывает только DHT/uTP (ListenPacket), а TCP до пиров идёт напрямую:
+	// DHT-трекеры блокируются, доступ до пользователей — нет, поэтому swarm через прокси не
+	// гоняется и нагрузка на прокси снимается. GOSOPDS_PROXY при этом глобальная: booktracker
+	// использует её целиком, торренты — только в заблокированной части.
 	if p := strings.TrimSpace(req.Proxy); p != "" {
 		proxyAddr, auth, remoteDNS, err := parseSocks5ProxyURL(p)
 		if err != nil {
