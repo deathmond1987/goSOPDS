@@ -831,3 +831,13 @@ func TestAdminPasswordChangeInvalidatesSessions(t *testing.T) {
 		t.Fatal("new password does not work")
 	}
 }
+
+func TestBookUnavailableAvailZero(t *testing.T) {
+	_, srv := seedStore(t)
+	if w := doGet(t, srv, "/api/book/4"); w.Code != http.StatusNotFound {
+		t.Fatalf("code = %d, want 404 (avail=0)", w.Code)
+	}
+	if w := doGet(t, srv, "/api/book/1"); w.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200 (avail=2)", w.Code)
+	}
+}

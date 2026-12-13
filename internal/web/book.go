@@ -31,6 +31,9 @@ func (s *Server) handleBook(w http.ResponseWriter, r *http.Request) {
 	)
 	_ = s.st.View(func(tx *bolt.Tx) error {
 		b, ok = store.GetBook(tx, uid)
+		if ok && b.Avail == 0 {
+			ok = false
+		}
 		if ok {
 			crumbs = s.catalogCrumbs(tx, b.Catalog)
 		}
