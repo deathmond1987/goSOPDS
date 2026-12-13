@@ -11,6 +11,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1005,6 +1006,23 @@ func TestPollDisabledIdles(t *testing.T) {
 	}
 }
 
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func TestPollPicksUpTokenLater(t *testing.T) {
 	old := botIdleInterval
 	botIdleInterval = 50 * time.Millisecond
@@ -1012,11 +1030,26 @@ func TestPollPicksUpTokenLater(t *testing.T) {
 	b, f, _ := newTestBot(t)
 	setSetting(t, b.st, "GOSOPDS_TELEBOT_API_TOKEN", "")
 	setSetting(t, b.st, "GOSOPDS_TELEBOT_API_BASE", f.server.URL)
+
+	// BUG-86(д): вместо фиксированного time.Sleep ждём, пока Poll действительно
+	// войдёт в idle без токена — иначе на медленном CI тест молча проверял бы
+	// старт с токеном вместо подхвата токена, добавленного в рантайме.
+	var logs syncLogBuffer
+	oldOut := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(oldOut)
+
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- b.Poll(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	idleDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(idleDeadline) && !strings.Contains(logs.String(), "telebot idle: no token") {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(logs.String(), "telebot idle: no token") {
+		t.Fatal("poll did not enter no-token idle")
+	}
 	setSetting(t, b.st, "GOSOPDS_TELEBOT_API_TOKEN", "testtoken")
 	f.queue(msgUpdate(23, 100, 100, "/start"))
 	deadline := time.Now().Add(5 * time.Second)
