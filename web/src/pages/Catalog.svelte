@@ -9,16 +9,35 @@
 
   let data = $state(null)
   let error = $state('')
+  let resolved = $state(null)
   let token = 0
+
+  const MAX_DESCEND = 8
+
+  async function resolve(p) {
+    let cur = { ...p }
+    let d = null
+    for (let i = 0; i < MAX_DESCEND; i++) {
+      d = await api.catalog({ ...cur })
+      if (!d.total_books && d.children.length === 1) {
+        cur = { ...cur, cat: d.children[0].path, page: '1' }
+        continue
+      }
+      break
+    }
+    return { params: cur, data: d }
+  }
 
   $effect(() => {
     const t = ++token
     data = null
     error = ''
-    api
-      .catalog({ ...params })
-      .then((d) => {
-        if (t === token) data = d
+    resolved = null
+    resolve({ ...params })
+      .then((r) => {
+        if (t !== token) return
+        data = r.data
+        resolved = r.params
       })
       .catch((e) => {
         if (t === token) error = e.message
@@ -26,7 +45,7 @@
   })
 
   function build(page) {
-    const q = new URLSearchParams({ ...params, page: String(page) })
+    const q = new URLSearchParams({ ...(resolved || params), page: String(page) })
     return `/catalog?${q}`
   }
 </script>
