@@ -3,12 +3,14 @@ package torrent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 
@@ -376,5 +378,50 @@ func TestCleanupStaging(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(staging, "notes.txt")); err != nil {
 		t.Fatalf("files must remain: %v", err)
+	}
+}
+
+type blockingFetcher struct {
+	entered chan struct{}
+	release chan struct{}
+	meta    *TorrentInfo
+}
+
+func (f *blockingFetcher) Fetch(ctx context.Context, req FetchRequest) (*TorrentInfo, error) {
+	close(f.entered)
+	<-f.release
+	return f.meta, nil
+}
+
+func TestEngineResyncGivesUpWhenContextDone(t *testing.T) {
+	eng, st, _, _, _ := newTestEngine(t)
+	hash := strings.Repeat("c", 40)
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	blocker := &blockingFetcher{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+		meta:    &TorrentInfo{InfoHash: hash, Name: "Pack", PieceLength: 8},
+	}
+	eng.SetFetcher(blocker)
+
+	syncDone := make(chan error, 1)
+	go func() { syncDone <- eng.SyncNow(context.Background()) }()
+	<-blocker.entered
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := eng.Resync(ctx)
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Resync err = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("Resync waited %s for a context that is already done", elapsed)
+	}
+
+	close(blocker.release)
+	if err := <-syncDone; err != nil {
+		t.Fatalf("SyncNow: %v", err)
 	}
 }

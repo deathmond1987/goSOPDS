@@ -208,16 +208,27 @@ func (e *Engine) Stop() bool {
 
 func (e *Engine) Resync(ctx context.Context) error {
 	e.Stop()
+	if err := e.waitSyncStopped(ctx); err != nil {
+		return err
+	}
+	return e.SyncNow(ctx)
+}
+
+func (e *Engine) waitSyncStopped(ctx context.Context) error {
 	for i := 0; i < 100; i++ {
 		e.mu.Lock()
 		running := e.cancelFn != nil
 		e.mu.Unlock()
 		if !running {
-			break
+			return nil
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
-	return e.SyncNow(ctx)
+	return nil
 }
 
 func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentInfo) error {

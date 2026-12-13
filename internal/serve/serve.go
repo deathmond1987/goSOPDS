@@ -84,6 +84,49 @@ func stopBackground(g *bgGroup, cronStop func(), closeStore func() error, timeou
 	}
 }
 
+type resyncTrigger struct {
+	mu     sync.Mutex
+	busy   bool
+	queued bool
+	start  func(fn func())
+	resync func() error
+	log    *slog.Logger
+}
+
+func newResyncTrigger(start func(fn func()), resync func() error, log *slog.Logger) *resyncTrigger {
+	return &resyncTrigger{start: start, resync: resync, log: log}
+}
+
+func (t *resyncTrigger) request() {
+	t.mu.Lock()
+	if t.busy {
+		t.queued = true
+		t.mu.Unlock()
+		return
+	}
+	t.busy = true
+	t.mu.Unlock()
+	t.start(t.run)
+}
+
+func (t *resyncTrigger) run() {
+	defer t.settle()
+	if err := t.resync(); err != nil {
+		t.log.Warn("booktracker: resync failed", "error", err)
+	}
+}
+
+func (t *resyncTrigger) settle() {
+	t.mu.Lock()
+	replay := t.queued
+	t.queued = false
+	t.busy = false
+	t.mu.Unlock()
+	if replay {
+		t.request()
+	}
+}
+
 func Run(ctx context.Context, args []string) error {
 	cfg := config.Load()
 
@@ -215,9 +258,8 @@ func Run(ctx context.Context, args []string) error {
 	bg.start(func() { trEngine.Run(bg.ctx) })
 	webSrv.SetTorrentEngine(trEngine)
 	btWatcher := booktracker.NewWatcher(st, log)
-	btWatcher.SetOnApply(func(string) {
-		bg.start(func() { _ = trEngine.Resync(bg.ctx) })
-	})
+	btResync := newResyncTrigger(bg.start, func() error { return trEngine.Resync(bg.ctx) }, log)
+	btWatcher.SetOnApply(func(string) { btResync.request() })
 	btWatcher.SetNotifier(func(text string) {
 		bg.start(func() {
 			if bg.ctx.Err() != nil {
