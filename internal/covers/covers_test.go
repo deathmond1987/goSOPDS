@@ -527,3 +527,69 @@ func TestExtractMobiNoCover(t *testing.T) {
 		t.Fatal("expected nil cover for invalid mobi")
 	}
 }
+
+func TestEnsureAnnotationsRetriesAfterSourceReadError(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	rootLib := filepath.Join(tmp, "lib")
+	st := newTestStore(t, dataDir)
+
+	book := store.Book{UID: 1, Path: "Books", Filename: "book.fb2", Ext: "fb2", Avail: 2}
+	putTestBook(t, st, book)
+
+	getStored := func(uid uint64) store.Book {
+		t.Helper()
+		var out store.Book
+		err := st.View(func(tx *bolt.Tx) error {
+			b, ok := store.GetBook(tx, uid)
+			if !ok {
+				t.Fatal("book missing")
+			}
+			out = b
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	got := []store.Book{book}
+	EnsureAnnotations(st, rootLib, got)
+	if got[0].Annotated || got[0].Annotation != "" {
+		t.Fatalf("marked although source file is missing: %+v", got[0])
+	}
+	if stored := getStored(1); stored.Annotated {
+		t.Fatalf("flag persisted although source file is missing: %+v", stored)
+	}
+
+	other := store.Book{UID: 2, Path: "Books", Filename: "cover.png", Ext: "png", Avail: 2}
+	putTestBook(t, st, other)
+	otherGot := []store.Book{other}
+	EnsureAnnotations(st, rootLib, otherGot)
+	if !otherGot[0].Annotated {
+		t.Fatal("unextractable ext must stay marked")
+	}
+
+	src := filepath.Join(rootLib, "Books", "book.fb2")
+	if err := os.MkdirAll(filepath.Dir(src), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fb2 := []byte(`<?xml version="1.0" encoding="utf-8"?>` +
+		`<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.1">` +
+		`<description><title-info><book-title>Test</book-title>` +
+		`<annotation>Annotation text.</annotation>` +
+		`</title-info></description><body/></FictionBook>`)
+	if err := os.WriteFile(src, fb2, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	retry := []store.Book{getStored(1)}
+	EnsureAnnotations(st, rootLib, retry)
+	if retry[0].Annotation != "Annotation text." {
+		t.Fatalf("annotation not extracted on retry: %q", retry[0].Annotation)
+	}
+	if stored := getStored(1); stored.Annotation != "Annotation text." || !stored.Annotated {
+		t.Fatalf("annotation not persisted on retry: %+v", stored)
+	}
+}

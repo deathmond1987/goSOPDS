@@ -26,10 +26,12 @@ func EnsureAnnotations(st *store.Store, root string, books []store.Book) {
 			continue
 		}
 		if bookmeta.AnnotationExt(b.Ext) {
-			if data, err := ReadSource(*b, root); err == nil {
-				if text := bookmeta.AnnotationFromBook(*b, data); text != "" {
-					b.Annotation = text
-				}
+			data, err := ReadSource(*b, root)
+			if err != nil {
+				continue
+			}
+			if text := bookmeta.AnnotationFromBook(*b, data); text != "" {
+				b.Annotation = text
 			}
 		}
 		b.Annotated = true
