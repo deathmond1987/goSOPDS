@@ -127,6 +127,23 @@ func (t *resyncTrigger) settle() {
 	}
 }
 
+func attachBooktracker(w *booktracker.Watcher, st *store.Store, cfg config.Config, bg *bgGroup, log *slog.Logger, onApply func()) {
+	w.SetOnApply(func(string) { onApply() })
+	if !cfg.TelebotEnable {
+		return
+	}
+	w.SetNotifier(func(text string) {
+		bg.start(func() {
+			if bg.ctx.Err() != nil {
+				return
+			}
+			if errs := bot.Notify(st, cfg, text); len(errs) > 0 {
+				log.Warn("booktracker: не удалось отправить уведомление в telegram", "errors", errs)
+			}
+		})
+	})
+}
+
 func Run(ctx context.Context, args []string) error {
 	cfg := config.Load()
 
@@ -259,17 +276,8 @@ func Run(ctx context.Context, args []string) error {
 	webSrv.SetTorrentEngine(trEngine)
 	btWatcher := booktracker.NewWatcher(st, log)
 	btResync := newResyncTrigger(bg.start, func() error { return trEngine.Resync(bg.ctx) }, log)
-	btWatcher.SetOnApply(func(string) { btResync.request() })
-	btWatcher.SetNotifier(func(text string) {
-		bg.start(func() {
-			if bg.ctx.Err() != nil {
-				return
-			}
-			if errs := bot.Notify(st, cfg, text); len(errs) > 0 {
-				log.Warn("booktracker: не удалось отправить уведомление в telegram", "errors", errs)
-			}
-		})
-	})
+	attachBooktracker(btWatcher, st, cfg, bg, log, btResync.request)
+	bg.start(func() { btWatcher.Run(bg.ctx) })
 	bg.start(func() { btWatcher.Run(bg.ctx) })
 	webSrv.SetBooktrackerWatcher(btWatcher)
 	webSrv.Register(mux)

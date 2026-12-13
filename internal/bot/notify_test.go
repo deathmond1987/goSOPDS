@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"strings"
 	"testing"
 
 	bolt "go.etcd.io/bbolt"
@@ -77,6 +78,40 @@ func TestNotifyNoRecipients(t *testing.T) {
 	}
 	if len(sendMessageCalls(f)) != 0 {
 		t.Fatal("no messages must be sent")
+	}
+}
+
+func TestNotifySkipsWhenBotDisabled(t *testing.T) {
+	f := newFakeTelegram(t)
+	st, cfg := seedStore(t, nil)
+	cfg.TelebotEnable = false
+	setSetting(t, st, "GOSOPDS_TELEBOT_API_TOKEN", "testtoken")
+	setSetting(t, st, "GOSOPDS_TELEBOT_API_BASE", f.server.URL)
+	setSetting(t, st, "GOSOPDS_TELEBOT_ALLOWED_USERS", "111")
+
+	errs := Notify(st, cfg, "текст")
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "выключен") {
+		t.Fatalf("errs = %v, want a single error about the bot being disabled", errs)
+	}
+	if len(sendMessageCalls(f)) != 0 {
+		t.Fatal("no messages must be sent while the bot is disabled")
+	}
+}
+
+func TestNotifySkipsWhenDisabledInSettings(t *testing.T) {
+	f := newFakeTelegram(t)
+	st, cfg := seedStore(t, nil)
+	setSetting(t, st, "GOSOPDS_TELEBOT_ENABLE", "false")
+	setSetting(t, st, "GOSOPDS_TELEBOT_API_TOKEN", "testtoken")
+	setSetting(t, st, "GOSOPDS_TELEBOT_API_BASE", f.server.URL)
+	setSetting(t, st, "GOSOPDS_TELEBOT_ALLOWED_USERS", "111")
+
+	errs := Notify(st, cfg, "текст")
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "выключен") {
+		t.Fatalf("errs = %v, want a single error about the bot being disabled", errs)
+	}
+	if len(sendMessageCalls(f)) != 0 {
+		t.Fatal("no messages must be sent when the setting disables the bot")
 	}
 }
 

@@ -56,9 +56,12 @@ func notifyChats(st *store.Store, bs botSettings) []int64 {
 }
 
 // Notify отправляет текстовое сообщение в Telegram и возвращает ошибки
-// отправки (пустой список — успех). Требует заданный токен бота.
+// отправки (пустой список — успех). Требует включённого бота и заданный токен.
 func Notify(st *store.Store, cfg config.Config, text string) []error {
 	bs := loadBotSettings(st, cfg).clampDefaults()
+	if !bs.enabled {
+		return []error{errors.New("telegram: бот выключен (GOSOPDS_TELEBOT_ENABLE)")}
+	}
 	if bs.token == "" {
 		return []error{errors.New("telegram: токен не задан (GOSOPDS_TELEBOT_API_TOKEN)")}
 	}
