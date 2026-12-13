@@ -20,6 +20,7 @@ const (
 	strSubsection    = "subsection"
 	strBooksFound    = "Books found"
 	strDoublesShow   = "doubles show"
+	strDoublesHide   = "doubles hide"
 	strAuthorsFound  = "Authors found"
 	strSeriesFound   = "Series found"
 	strFoundBooks    = "Found: %d books"

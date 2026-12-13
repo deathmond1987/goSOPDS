@@ -348,6 +348,41 @@ func TestBooksPagination(t *testing.T) {
 	}
 }
 
+func TestBooksDedupeAcrossPages(t *testing.T) {
+	st, srv := seedStore(t)
+	var first booksResponse
+	decode(t, doGet(t, srv, "/api/books?searchtype=b&searchterms=война&limit=1"), &first)
+	if first.Total != 2 || first.Pages != 1 || len(first.Items) != 1 {
+		t.Fatalf("page 1: %+v", first)
+	}
+	if first.Items[0].UID != 2 || first.Items[0].Doubles != 2 {
+		t.Fatalf("page 1 item: %+v", first.Items[0])
+	}
+	var second booksResponse
+	decode(t, doGet(t, srv, "/api/books?searchtype=b&searchterms=война&limit=1&page=2"), &second)
+	// Duplicates are folded before pagination, so page 2 clamps back to page 1.
+	if second.Page != 1 || len(second.Items) != 1 || second.Items[0].UID != 2 {
+		t.Fatalf("page 2: %+v", second)
+	}
+	var single booksResponse
+	decode(t, doGet(t, srv, "/api/books?searchtype=b&searchterms=марс"), &single)
+	if len(single.Items) != 1 || single.Items[0].Doubles != 0 {
+		t.Fatalf("unique book must not carry a doubles badge: %+v", single.Items)
+	}
+	err := st.Update(func(tx *bolt.Tx) error {
+		raw, _ := json.Marshal(store.Setting{Value: "false", UpdateTime: "2026-01-01T00:00:00Z"})
+		return tx.Bucket([]byte("settings")).Put([]byte("GOSOPDS_DOUBLES_HIDE"), raw)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown booksResponse
+	decode(t, doGet(t, srv, "/api/books?searchtype=b&searchterms=война&limit=2"), &shown)
+	if len(shown.Items) != 2 || shown.Items[0].Doubles != 0 {
+		t.Fatalf("doubles hide off: %+v", shown)
+	}
+}
+
 func TestBooksBadType(t *testing.T) {
 	_, srv := seedStore(t)
 	w := doGet(t, srv, "/api/books?searchtype=u")

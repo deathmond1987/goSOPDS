@@ -3,25 +3,15 @@
 Статус: **аудит не завершён** (первая волна). Дата: 2026-12-13.
 Метод: чтение кода + `go test ./...` + verify-тесты `zz_verify_test.go`.
 
-Текущее состояние тестов: `go test ./...` **ПАДАЕТ** только в `internal/dedupe` (1 тест) — падение воспроизводит BUG-03 (тест заведён как есть, падение реальное). Остальные пакеты — ok. `go vet ./...` чисто, `gofmt` чисто.
+Текущее состояние тестов: `go test ./...` — все пакеты ok. `go vet ./...` чисто, `gofmt` чисто. Исправленные баги покрыты регрессионными тестами (`internal/search`, `internal/dedupe`, `internal/web`).
 
 Легенда severity: **Critical** — тихая порча данных/постоянно неверные результаты; **High** — зависание/видимые пользователю неверные данные; **Medium** — краевые случаи, ввод в заблуждение; **Low** — косметика/производительность.
 
 ---
 
-## Подтверждено падающими тестами
-
-### BUG-03 (Medium) — [В РАБОТЕ] Дедуп-пагинация: страницы пустые/укороченные, а `Pages` считается до свёртки
-- Файлы: `internal/dedupe/dedupe.go:39-71` (`Window`), `internal/web/books.go:200-233` (`dedupePage`), `internal/web/books.go:149`, `internal/opds/feeds.go:489-523` + `internal/opds/paginator.go`.
-- Тест: `TestVerifyWindowEmptyPage` (`internal/dedupe/zz_verify_test.go`) — **FAIL**: total=70, limit=60 → Pages=2; стр.1 отдаёт 51 item (свёрнуты дубли), стр.2 — **0 items** при Pages=2.
-- Механизм: `pages = (total + limit - 1) / limit`, где `total` — число книг **до** свёртки дублей; после свёртки фактический объём меньше → последняя страница пуста или коротка, «страница 2 из 2» без единой книги. В OPDS `searchBooksFeed` аналогично: `newPaginator(len(books), ...)` считает страницы по полному списку, а отдаёт урезанный `dedupe.Window` — sizes плавают, хвостовые страницы пустеют.
-- Примечание: это же поведение у as-is эталона, но как самостоятельный дефект пагинации — дефект.
-
----
-
 ## Подтверждено чтением кода
 
-### BUG-04 (High) — Дедлок Scan при ошибке записи: `sendBatch(context.Background(), ...)` игнорирует отмену
+### BUG-04 (High) — [В РАБОТЕ] Дедлок Scan при ошибке записи: `sendBatch(context.Background(), ...)` игнорирует отмену
 - Файлы: `internal/scan/scan.go:668` и `:680` (`processEntry`), сравнить с `scan.go:517-520`, `internal/scan/fallback.go:95-99,188-192` (там ctx используется).
 - Механизм: если `writerLoop` (`scan.go:715-728`) получает ошибку `st.Update` — он возвращает err, `fail()` вызывает `cancel()`. Но `processEntry` шлёт батчи в канал `batches` через `context.Background()` → воркеры, заблокированные на заполненном `batches` (буфер 64, читающего уже нет), разблокироваться не могут → `wg.Wait()` (`scan.go:246`) висит вечно → `Scan()` не завершается никогда, процесс не падает и не выходит по ошибке.
 - Триггер: любая ошибка Bolt при записи в момент, когда канал `batches` полон (диск full, IO error, closed tx).
@@ -223,7 +213,7 @@
 
 ## Прогресс аудита (обновлять по мере прохождения)
 
-- [x] Волна 1: `internal/search` (query/index/backfill), `internal/dedupe`, `internal/scan` (scan/fallback/watch), `internal/covers`, `internal/opds` (feeds/paginator), `internal/web` (books.go), `internal/serve` (частично) → BUG-03…BUG-15 (BUG-01, BUG-02 исправлены)
+- [x] Волна 1: `internal/search` (query/index/backfill), `internal/dedupe`, `internal/scan` (scan/fallback/watch), `internal/covers`, `internal/opds` (feeds/paginator), `internal/web` (books.go), `internal/serve` (частично) → BUG-03…BUG-15 (BUG-01…BUG-03 исправлены)
 - [x] `internal/store` → BUG-16…BUG-19 (Critical/High нет)
 - [x] `internal/auth` + `internal/web/auth.go` → BUG-20…BUG-26 (шелфы/IDOR — ок; смена пароля без инвалидации сессий — BUG-21)
 - [x] `internal/web` все хендлеры: `items.go`, `book.go`, `catalog.go`, `facets.go`, `people.go`, `genres.go`, `info.go`, `annotation.go`, `settings.go`, `spa.go`, `web.go`, `books.go` (полностью), `admin_*` (books, catalog, users, settings, torrent, booktracker, telegram) → BUG-27…BUG-39 (кроме admin-тестов)
@@ -244,7 +234,8 @@
 
 ```bash
 go vet ./...
-go test ./... -count=1          # сейчас: FAIL internal/dedupe (1)
+go test ./... -count=1          # сейчас: все пакеты ok
 go test ./internal/search/ -run TestVerify -v   # BUG-01, BUG-02 починены — тесты зелёные
-go test ./internal/dedupe/ -run TestVerify -v   # BUG-03
+go test ./internal/dedupe/ -run TestVerify -v   # BUG-03 починен — тесты зелёные
+go test ./internal/web/ -run TestDedupePage -v  # BUG-03: пагинация по свёрнутым изданиям
 ```

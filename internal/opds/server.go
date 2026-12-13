@@ -21,20 +21,22 @@ import (
 const appVersion = "0.2.1"
 
 type feedSettings struct {
-	title      string
-	subtitle   string
-	icon       string
-	maxItems   int
-	splitItems int
+	title       string
+	subtitle    string
+	icon        string
+	maxItems    int
+	splitItems  int
+	doublesHide bool
 }
 
 func defaultSettings() feedSettings {
 	return feedSettings{
-		title:      "HomeLib",
-		subtitle:   fmt.Sprintf("Домашняя библиотека Version %s.", appVersion),
-		icon:       "/static/images/favicon.ico",
-		maxItems:   60,
-		splitItems: 300,
+		title:       "HomeLib",
+		subtitle:    fmt.Sprintf("Домашняя библиотека Version %s.", appVersion),
+		icon:        "/static/images/favicon.ico",
+		maxItems:    60,
+		splitItems:  300,
+		doublesHide: true,
 	}
 }
 
@@ -52,11 +54,17 @@ func loadSettings(st *store.Store) feedSettings {
 			}
 		}
 	}
+	boolean := func(key string, dst *bool) {
+		if v, ok := settingValue(st, key); ok && v != "" {
+			*dst = v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
+		}
+	}
 	str("GOSOPDS_TITLE", &s.title)
 	str("GOSOPDS_SUBTITLE", &s.subtitle)
 	str("GOSOPDS_ICON", &s.icon)
 	num("GOSOPDS_MAXITEMS", &s.maxItems)
 	num("GOSOPDS_SPLITITEMS", &s.splitItems)
+	boolean("GOSOPDS_DOUBLES_HIDE", &s.doublesHide)
 	return s
 }
 

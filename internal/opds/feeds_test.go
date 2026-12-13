@@ -624,6 +624,60 @@ func TestSearchPagination(t *testing.T) {
 	}
 }
 
+func TestSearchBooksDedupe(t *testing.T) {
+	st, srv := seedStore(t)
+	err := st.Update(func(tx *bolt.Tx) error {
+		b := store.Book{
+			UID: 6, Filename: "book6.fb2", Path: "Lib/book6.fb2", Catalog: "Lib",
+			Ext: "fb2", Title: "Война и мир", Docdate: "2020-01-01", LangCode: 1,
+			Filesize: 1500, CatType: store.CatInp, Avail: 2, Registerdate: "2026-01-01T00:00:00Z",
+			Authors: []string{"Толстой Л"}, Genres: []string{"classic"},
+		}
+		if err := store.PutBook(tx, b); err != nil {
+			return err
+		}
+		uidKey := string(store.UIDKey(b.UID))
+		if err := tx.Bucket([]byte("cat_books")).Put([]byte("Lib\x00"+uidKey), []byte{}); err != nil {
+			return err
+		}
+		if err := tx.Bucket([]byte("genre_books")).Put([]byte("classic\x00"+uidKey), []byte{}); err != nil {
+			return err
+		}
+		return search.IndexBook(tx, b.UID, b.Title, b.Docdate, b.Avail)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := mustFeed(t, doGet(t, srv, "/opds/v2/search/books/g/classic/"))
+	if !strings.Contains(f.Title, strDoublesHide) {
+		t.Fatalf("title = %q, want %q", f.Title, strDoublesHide)
+	}
+	if len(f.Entry) != 2 {
+		t.Fatalf("entries = %d, want 2 (the duplicate folded in)", len(f.Entry))
+	}
+	setSetting(t, st, "GOSOPDS_MAXITEMS", "1")
+	f = mustFeed(t, doGet(t, srv, "/opds/v2/search/books/g/classic/"))
+	if len(f.Entry) != 1 || f.Entry[0].ID != "b:2" {
+		t.Fatalf("page1 = %+v, want only b:2", f.Entry)
+	}
+	f = mustFeed(t, doGet(t, srv, "/opds/v2/search/books/g/classic/2/"))
+	if len(f.Entry) != 1 || f.Entry[0].ID != "b:1" {
+		t.Fatalf("page2 = %+v, want only b:1 (no duplicate across pages)", f.Entry)
+	}
+	setSetting(t, st, "GOSOPDS_DOUBLES_HIDE", "false")
+	setSetting(t, st, "GOSOPDS_MAXITEMS", "60")
+	f = mustFeed(t, doGet(t, srv, "/opds/v2/search/books/g/classic/"))
+	if !strings.Contains(f.Title, strDoublesShow) {
+		t.Fatalf("title = %q, want %q", f.Title, strDoublesShow)
+	}
+	if len(f.Entry) != 3 {
+		t.Fatalf("entries = %d, want 3 with doubles hide off", len(f.Entry))
+	}
+	if entryByID(f, "b:6").Title == "" {
+		t.Fatal("duplicate copy missing with doubles hide off")
+	}
+}
+
 func TestHandlerBypassesMuxPathCleaning(t *testing.T) {
 	_, srv := seedStore(t)
 	mux := http.NewServeMux()

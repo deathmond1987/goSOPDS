@@ -12,6 +12,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"gosopds/internal/dedupe"
 	"gosopds/internal/search"
 	"gosopds/internal/store"
 )
@@ -485,16 +486,29 @@ func (s *Server) searchBooksFeed(w http.ResponseWriter, r *http.Request, typ, te
 		return nil
 	})
 
-	op := newPaginator(len(books), 0, page, cfg.maxItems)
+	edition := books
+	if cfg.doublesHide {
+		items := dedupe.Collapse(books)
+		edition = make([]store.Book, 0, len(items))
+		for _, it := range items {
+			edition = append(edition, it.Book)
+		}
+	}
+	op := newPaginator(len(edition), 0, page, cfg.maxItems)
 	selfPath := fmt.Sprintf("/opds/v2/search/books/%s/%s/%d/", typ, escSeg(terms), page)
 	f := s.feedBase(r, selfPath)
-	f.Title = fmt.Sprintf("%s | %s (%s)", cfg.title, strBooksFound, strDoublesShow)
+	doublesLabel := strDoublesShow
+	if cfg.doublesHide {
+		doublesLabel = strDoublesHide
+	}
+	f.Title = fmt.Sprintf("%s | %s (%s)", cfg.title, strBooksFound, doublesLabel)
 
 	ds := loadDeliverySettings(s.st)
-	first, last := sliceBounds(len(books), op.d1FirstPos, op.d1LastPos)
+	first, last := sliceBounds(len(edition), op.d1FirstPos, op.d1LastPos)
 	if first < last {
+		pageBooks := edition[first:last]
 		s.st.View(func(tx *bolt.Tx) error {
-			for _, b := range books[first:last] {
+			for _, b := range pageBooks {
 				f.Entries = append(f.Entries, s.bookEntry(tx, b, ds))
 			}
 			return nil

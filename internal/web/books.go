@@ -12,6 +12,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"gosopds/internal/auth"
+	"gosopds/internal/dedupe"
 	"gosopds/internal/search"
 	"gosopds/internal/store"
 )
@@ -52,8 +53,25 @@ func (s *Server) handleBooks(w http.ResponseWriter, r *http.Request) {
 	}
 	var books []store.Book
 	var total int
+	var pages int
+	doubles := map[uint64]int{}
+	var pageBooks []store.Book
+	paged := false
 	err := s.st.View(func(tx *bolt.Tx) error {
 		var err error
+		if set.doublesHide && terms != "" && typ != "d" && typ != "u" {
+			switch typ {
+			case "m", "b", "a", "s", "g":
+				var all []store.Book
+				all, err = allSearchBooks(tx, typ, terms)
+				if err != nil {
+					return err
+				}
+				pageBooks, doubles, total, pages, page = dedupePage(all, page, limit)
+				paged = true
+				return nil
+			}
+		}
 		switch typ {
 		case "m", "b":
 			kind := search.KindContains
@@ -97,39 +115,41 @@ func (s *Server) handleBooks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var list []store.Book
-	for _, b := range books {
-		if b.Avail != 0 || typ == "i" {
-			list = append(list, b)
+	if !paged {
+		var list []store.Book
+		for _, b := range books {
+			if b.Avail != 0 || typ == "i" {
+				list = append(list, b)
+			}
+		}
+		if set.doublesHide && typ != "d" && typ != "u" {
+			list, doubles = dedupeConsecutive(list)
+		}
+		switch typ {
+		case "m", "b", "a", "s", "g":
+			pageBooks = list
+		default:
+			total = len(list)
+			pages := (total + limit - 1) / limit
+			if pages > 0 && page > pages {
+				page = pages
+			}
+			start := (page - 1) * limit
+			end := start + limit
+			if start > total {
+				start = total
+			}
+			if end > total {
+				end = total
+			}
+			if start < end {
+				pageBooks = list[start:end]
+			}
 		}
 	}
-	doubles := map[uint64]int{}
-	if set.doublesHide && typ != "d" && typ != "u" {
-		list, doubles = dedupeConsecutive(list)
+	if !paged {
+		pages = (total + limit - 1) / limit
 	}
-	var pageBooks []store.Book
-	switch typ {
-	case "m", "b", "a", "s", "g":
-		pageBooks = list
-	default:
-		total = len(list)
-		pages := (total + limit - 1) / limit
-		if pages > 0 && page > pages {
-			page = pages
-		}
-		start := (page - 1) * limit
-		end := start + limit
-		if start > total {
-			start = total
-		}
-		if end > total {
-			end = total
-		}
-		if start < end {
-			pageBooks = list[start:end]
-		}
-	}
-	pages := (total + limit - 1) / limit
 	resp := booksResponse{
 		Searchtype: typ, Searchterms: terms, Page: page, Limit: limit,
 		Total: total, Pages: pages, Items: []bookItem{},
@@ -161,22 +181,73 @@ type booksResponse struct {
 	Items       []bookItem `json:"items"`
 }
 
-func dedupeKey(b store.Book) string {
-	auth := append([]string{}, b.Authors...)
-	sort.Strings(auth)
-	return strings.ToUpper(strings.TrimSpace(b.Title)) + "\x00" + strings.Join(auth, ",")
+func allSearchBooks(tx *bolt.Tx, typ, terms string) ([]store.Book, error) {
+	switch typ {
+	case "m":
+		return search.SearchBooks(tx, search.KindContains, terms)
+	case "b":
+		return search.SearchBooks(tx, search.KindPrefix, terms)
+	case "a":
+		return search.SearchBooksByAuthor(tx, terms)
+	case "s":
+		return search.SearchBooksBySeries(tx, terms)
+	case "g":
+		return search.SearchBooksByGenre(tx, terms)
+	}
+	return nil, errBadSearchtype
+}
+
+// dedupePage folds duplicates out of the full result list, paginates over the
+// folded editions so no page comes out empty, and returns the page slice for
+// the requested page, the duplicate counter per kept book, the totals the list
+// implies and the clamped page. total counts available books, duplicates
+// included; pages is counted over the folded editions.
+func dedupePage(all []store.Book, page, limit int) ([]store.Book, map[uint64]int, int, int, int) {
+	live := make([]store.Book, 0, len(all))
+	for _, b := range all {
+		if b.Avail != 0 {
+			live = append(live, b)
+		}
+	}
+	total := len(live)
+	items := dedupe.Collapse(live)
+	pages := (len(items) + limit - 1) / limit
+	if page > pages {
+		page = pages
+	}
+	if page < 1 {
+		page = 1
+	}
+	start := (page - 1) * limit
+	if start > len(items) {
+		start = len(items)
+	}
+	end := start + limit
+	if end > len(items) {
+		end = len(items)
+	}
+	pageItems := items[start:end]
+	doubles := map[uint64]int{}
+	out := make([]store.Book, 0, len(pageItems))
+	for _, it := range pageItems {
+		out = append(out, it.Book)
+		if it.Doubles > 0 {
+			doubles[it.Book.UID] = it.Doubles + 1
+		}
+	}
+	return out, doubles, total, pages, page
 }
 
 func dedupeConsecutive(books []store.Book) ([]store.Book, map[uint64]int) {
 	counts := map[string]int{}
 	for _, b := range books {
-		counts[dedupeKey(b)]++
+		counts[dedupe.Key(b)]++
 	}
 	doubles := map[uint64]int{}
 	out := make([]store.Book, 0, len(books))
 	seen := map[string]bool{}
 	for _, b := range books {
-		k := dedupeKey(b)
+		k := dedupe.Key(b)
 		if seen[k] {
 			continue
 		}
@@ -198,7 +269,7 @@ func duplicateBooks(tx *bolt.Tx, uidStr string) ([]store.Book, error) {
 	if !ok {
 		return nil, nil
 	}
-	key := dedupeKey(base)
+	key := dedupe.Key(base)
 	var out []store.Book
 	c := tx.Bucket([]byte("books")).Cursor()
 	for k, v := c.First(); k != nil; k, v = c.Next() {
@@ -206,7 +277,7 @@ func duplicateBooks(tx *bolt.Tx, uidStr string) ([]store.Book, error) {
 		if json.Unmarshal(v, &b) != nil || b.UID == uid || b.Avail == 0 {
 			continue
 		}
-		if dedupeKey(b) == key {
+		if dedupe.Key(b) == key {
 			out = append(out, b)
 		}
 	}
