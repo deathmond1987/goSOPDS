@@ -84,3 +84,75 @@ func sliceBounds(length, first, last int) (int, int) {
 	}
 	return first, last + 1
 }
+
+type catalogPaginator struct {
+	childFirst         int
+	childLast          int
+	bookFirst          int
+	bookLast           int
+	numPages           int
+	hasPrevious        bool
+	hasNext            bool
+	previousPageNumber int
+	nextPageNumber     int
+}
+
+func newCatalogPaginator(childCount, bookCount, pageNum, maxItems int) catalogPaginator {
+	if pageNum < 1 {
+		pageNum = 1
+	}
+	if maxItems < 1 {
+		maxItems = 1
+	}
+	total := childCount + bookCount
+	numPages := (total + maxItems - 1) / maxItems
+	if numPages < 1 {
+		numPages = 1
+	}
+	start := maxItems * (pageNum - 1)
+	if start > total {
+		start = total
+	}
+	end := start + maxItems
+	if end > total {
+		end = total
+	}
+	childFirst := start
+	if childFirst > childCount {
+		childFirst = childCount
+	}
+	childLast := end
+	if childLast > childCount {
+		childLast = childCount
+	}
+	bookFirst := start - childCount
+	if bookFirst < 0 {
+		bookFirst = 0
+	}
+	bookLast := end - childCount
+	if bookLast < 0 {
+		bookLast = 0
+	}
+	if bookLast > bookCount {
+		bookLast = bookCount
+	}
+	prev := pageNum - 1
+	if prev < 1 {
+		prev = 1
+	}
+	next := pageNum + 1
+	if next > numPages {
+		next = numPages
+	}
+	return catalogPaginator{
+		childFirst:         childFirst,
+		childLast:          childLast,
+		bookFirst:          bookFirst,
+		bookLast:           bookLast,
+		numPages:           numPages,
+		hasPrevious:        pageNum > 1,
+		hasNext:            pageNum < numPages,
+		previousPageNumber: prev,
+		nextPageNumber:     next,
+	}
+}

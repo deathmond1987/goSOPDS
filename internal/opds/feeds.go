@@ -241,7 +241,7 @@ func (s *Server) catalogsFeed(w http.ResponseWriter, r *http.Request, catPath st
 		return
 	}
 
-	op := newPaginator(len(children), len(books), page, cfg.maxItems)
+	op := newCatalogPaginator(len(children), len(books), page, cfg.maxItems)
 	selfPath := fmt.Sprintf("/opds/v2/catalogs/%s/%d/", escSeg(catPath), page)
 
 	title := fmt.Sprintf("%s | %s", cfg.title, strByCatalogs)
@@ -252,7 +252,7 @@ func (s *Server) catalogsFeed(w http.ResponseWriter, r *http.Request, catPath st
 	f := s.feedBase(r, selfPath)
 	f.Title = title
 
-	cFirst, cLast := sliceBounds(len(children), op.d1FirstPos, op.d1LastPos)
+	cFirst, cLast := op.childFirst, op.childLast
 	for _, n := range children[cFirst:cLast] {
 		link := "/opds/v2/catalogs/" + escSeg(n.Path) + "/"
 		e := navEntry("c:"+n.Path, n.Name, link, n.Name, "text/html")
@@ -261,7 +261,7 @@ func (s *Server) catalogsFeed(w http.ResponseWriter, r *http.Request, catPath st
 	}
 
 	ds := loadDeliverySettings(s.st)
-	bFirst, bLast := sliceBounds(len(books), op.d2FirstPos, op.d2LastPos)
+	bFirst, bLast := op.bookFirst, op.bookLast
 	s.st.View(func(tx *bolt.Tx) error {
 		for _, b := range books[bFirst:bLast] {
 			f.Entries = append(f.Entries, s.bookEntry(tx, b, ds))
