@@ -811,7 +811,8 @@ func TestSeriesCallback(t *testing.T) {
 	bs := loadBotSettings(st, cfg).clampDefaults()
 	api := newAPIClient(f.server.URL, bs.token, "")
 
-	b.handleUpdate(ctx, api, bs, cbUpdate(1, 100, 50, 100, "show_series_Творения"))
+	b.fm.seriesHash("Творения")
+	b.handleUpdate(ctx, api, bs, cbUpdate(1, 100, 50, 100, "show_series_"+shortHash("Творения")))
 	calls := f.snapshot()
 	if !contains(texts(calls, "sendMessage"), "📚 Загружаем книги серии...") {
 		t.Fatal("series loading message missing")
@@ -837,9 +838,47 @@ func TestSeriesCallback(t *testing.T) {
 		t.Fatalf("series page 2 wrong: %q", pageTexts)
 	}
 
-	b.handleUpdate(ctx, api, bs, cbUpdate(3, 100, 60, 100, "show_series_Ничего"))
+	b.fm.seriesHash("Ничего")
+	b.handleUpdate(ctx, api, bs, cbUpdate(3, 100, 60, 100, "show_series_"+shortHash("Ничего")))
 	if !contains(texts(f.snapshot(), "editMessageText"), "❌ Серия \"Ничего\" не найдена.") {
 		t.Fatal("missing series message wrong")
+	}
+}
+
+func TestSeriesButtonCallbackDataFitsTelegramLimit(t *testing.T) {
+	longName := "Собранние сочинений в одном томе и очень длинное название серии"
+	var books []seedBook
+	for i := 1; i <= 3; i++ {
+		books = append(books, seedBook{
+			uid: uint64(i), title: fmt.Sprintf("Том %d", i), auth: "Творцов А",
+			ext: "fb2", series: longName, serno: i, lang: "ru",
+		})
+	}
+	st, cfg := seedStore(t, books)
+	f := newFakeTelegram(t)
+	b := New(st, covers.NewCache(st, cfg), cfg)
+	ctx := context.Background()
+	bs := loadBotSettings(st, cfg).clampDefaults()
+	api := newAPIClient(f.server.URL, bs.token, "")
+
+	b.showAuthorSeries(ctx, api, bs, 100, "Творцов А")
+	edits := callsOf(f.snapshot(), "editMessageText")
+	if len(edits) == 0 {
+		t.Fatal("author series message missing")
+	}
+	rows := keyboardRows(t, edits[len(edits)-1])
+	data := callbackWithData(rows, "show_series_")
+	if data == "" {
+		t.Fatal("series button missing")
+	}
+	if len(data) > 64 {
+		t.Fatalf("callback data %q is %d bytes, telegram limit is 64", data, len(data))
+	}
+
+	b.handleUpdate(ctx, api, bs, cbUpdate(2, 100, 50, 100, data))
+	seriesEdits := texts(f.snapshot(), "editMessageText")
+	if !contains(seriesEdits, "📚 <b>Серия: "+longName+"</b>") {
+		t.Fatalf("long series did not resolve from the button: %q", seriesEdits)
 	}
 }
 

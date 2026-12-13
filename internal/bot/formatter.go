@@ -92,6 +92,12 @@ func (f *formatter) seriesNameByHash(hash string) string {
 	return f.seriesHashCache[hash]
 }
 
+func (f *formatter) seriesHash(name string) string {
+	hash := shortHash(name)
+	f.seriesHashCache[hash] = name
+	return hash
+}
+
 func (f *formatter) queryByHash(hash string) string {
 	return f.queryHashCache[hash]
 }

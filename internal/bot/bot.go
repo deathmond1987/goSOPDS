@@ -480,7 +480,13 @@ func (b *Bot) handleCallback(ctx context.Context, api *apiClient, bs botSettings
 	case strings.HasPrefix(data, "page_"), strings.HasPrefix(data, "search_page_"):
 		b.pageCallback(api, bs, cq)
 	case strings.HasPrefix(data, "show_series_"):
-		b.showSeriesBooks(ctx, api, bs, chatID, strings.TrimPrefix(data, "show_series_"), 0)
+		seriesName := b.fm.seriesNameByHash(strings.TrimPrefix(data, "show_series_"))
+		if seriesName == "" {
+			log.Printf("gosopds: telebot unknown series callback: %q", data)
+			_ = api.answerCallbackQuery(cq.ID, "❌ Серия не найдена.")
+			return
+		}
+		b.showSeriesBooks(ctx, api, bs, chatID, seriesName, 0)
 	case strings.HasPrefix(data, "show_author_series_"):
 		b.showAuthorSeries(ctx, api, bs, chatID, strings.TrimPrefix(data, "show_author_series_"))
 	case strings.HasPrefix(data, "series_page_"):
@@ -615,7 +621,7 @@ func (b *Bot) showAuthorSeries(ctx context.Context, api *apiClient, bs botSettin
 		sb.WriteString(fmt.Sprintf("%d. 📖 <b>%s</b> (%d книг)\n", i+1, escapeHTML(name), counts[name]))
 		buttons = append(buttons, []inlineButton{{
 			Text:         "📚 " + truncateText(name, 30),
-			CallbackData: "show_series_" + name,
+			CallbackData: "show_series_" + b.fm.seriesHash(name),
 		}})
 	}
 	b.edit(api, chatID, loadingID, sb.String(), true, buttons)
