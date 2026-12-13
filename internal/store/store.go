@@ -210,6 +210,10 @@ func (s *Store) PutUID(tx *bolt.Tx, identity string, uid uint64) error {
 	return tx.Bucket([]byte("uidmap")).Put([]byte(identity), buf[:])
 }
 
+func (s *Store) DeleteUID(tx *bolt.Tx, identity string) error {
+	return tx.Bucket([]byte("uidmap")).Delete([]byte(identity))
+}
+
 func EnsureCatalogPath(tx *bolt.Tx, path string, catType int, size int64, update bool) error {
 	if path == "" || path == "." {
 		return putCatalog(tx, CatalogNode{Path: ".", Name: ".", CatType: CatNormal}, false)

@@ -49,6 +49,7 @@ type Stats struct {
 	BooksAdded      atomic.Int64
 	BooksUnchanged  atomic.Int64
 	BooksDeleted    atomic.Int64
+	StaleHealed     atomic.Int64
 	BadFiles        atomic.Int64
 	ArchivesScanned atomic.Int64
 	ArchivesSkipped atomic.Int64
@@ -751,6 +752,10 @@ func (s *Scanner) applyBatch(tx *bolt.Tx, b batch, scanID int64, stats *Stats) e
 			}
 			book, found := store.GetBook(tx, uid)
 			if !found {
+				if err := s.st.DeleteUID(tx, id); err != nil {
+					return err
+				}
+				stats.StaleHealed.Add(1)
 				continue
 			}
 			book.Seen = scanID
@@ -857,8 +862,12 @@ func (s *Scanner) applyItem(tx *bolt.Tx, entryRel string, item importItem, scanI
 				}
 			}
 			stats.BooksUnchanged.Add(1)
+			return nil
 		}
-		return nil
+		if err := s.st.DeleteUID(tx, identity); err != nil {
+			return err
+		}
+		stats.StaleHealed.Add(1)
 	}
 	uid, err := s.st.NextUID(tx)
 	if err != nil {
@@ -990,6 +999,10 @@ func (s *Scanner) markCatalogBooks(tx *bolt.Tx, catalogPath string, scanID int64
 		}
 		book, ok := store.GetBook(tx, uid)
 		if !ok {
+			if err := tx.Bucket([]byte("cat_books")).Delete(k); err != nil {
+				return err
+			}
+			stats.StaleHealed.Add(1)
 			continue
 		}
 		book.Seen = scanID
@@ -1100,6 +1113,7 @@ func printStats(st *Stats) {
 	fmt.Println("Books added          :", st.BooksAdded.Load())
 	fmt.Println("Books unchanged      :", st.BooksUnchanged.Load())
 	fmt.Println("Books deleted        :", st.BooksDeleted.Load(), "(logical)")
+	fmt.Println("Stale healed         :", st.StaleHealed.Load())
 	fmt.Println("Archives scanned     :", st.ArchivesScanned.Load())
 	fmt.Println("Archives skipped     :", st.ArchivesSkipped.Load())
 	fmt.Println("Bad archives         :", st.BadArchives.Load())

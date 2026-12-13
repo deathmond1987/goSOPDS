@@ -306,8 +306,12 @@ func (s *Scanner) applyFallbackBook(tx *bolt.Tx, catalog string, catType int, fb
 				}
 			}
 			stats.BooksUnchanged.Add(1)
+			return nil
 		}
-		return nil
+		if err := s.st.DeleteUID(tx, identity); err != nil {
+			return err
+		}
+		stats.StaleHealed.Add(1)
 	}
 	uid, err := s.st.NextUID(tx)
 	if err != nil {
