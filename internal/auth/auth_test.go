@@ -280,6 +280,50 @@ func TestVerifyPasswordLegacyIter(t *testing.T) {
 	}
 }
 
+func TestAuthenticateDummyWork(t *testing.T) {
+	st := testStore(t)
+	if _, err := EnsureUser(st, "reader", "secret1", false); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, ok := Authenticate(st, "ghost", "secret1"); ok {
+		t.Fatal("unknown user authenticated")
+	}
+	if elapsed := time.Since(start); elapsed < 20*time.Millisecond {
+		t.Fatalf("unknown-user auth took %v — timing oracle (no dummy pbkdf2)", elapsed)
+	}
+}
+
+func TestShelfListDeterministicOrder(t *testing.T) {
+	st := testStore(t)
+	uids := []uint64{42, 7, 19, 3, 88, 11, 25, 6, 99, 14, 31, 2, 57, 8, 73, 20, 45, 1, 66, 12, 38, 5, 91, 27, 60}
+	err := st.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("shelves"))
+		same := "2026-12-13T10:00:00Z"
+		for _, uid := range uids {
+			if err := b.Put(shelfKey("reader", uid), []byte(same)); err != nil {
+				return err
+			}
+		}
+		return b.Put(shelfKey("reader", 100), []byte("2026-12-13T11:00:00Z"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append([]uint64{100}, 1, 2, 3, 5, 6, 7, 8, 11, 12, 14, 19, 20, 25, 27, 31, 38, 42, 45, 57, 60, 66, 73, 88, 91, 99)
+	for attempt := 0; attempt < 5; attempt++ {
+		list := ShelfList(st, "reader")
+		if len(list) != len(want) {
+			t.Fatalf("len = %d, want %d", len(list), len(want))
+		}
+		for i := range want {
+			if list[i].UID != want[i] {
+				t.Fatalf("attempt %d: pos %d = %d, want %d", attempt, i, list[i].UID, want[i])
+			}
+		}
+	}
+}
+
 func TestSessionInactiveUser(t *testing.T) {
 	st := testStore(t)
 	if _, err := EnsureUser(st, "reader", "secret1", false); err != nil {

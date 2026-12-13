@@ -40,6 +40,8 @@ type sessionRec struct {
 	Expires  string `json:"expires"`
 }
 
+var dummySalt = []byte("sopds-timing-equalizer")
+
 type ShelfEntry struct {
 	UID      uint64 `json:"uid"`
 	Readtime string `json:"readtime"`
@@ -150,6 +152,7 @@ func Authenticate(st *store.Store, username, password string) (StoredUser, bool)
 	_ = st.View(func(tx *bolt.Tx) error {
 		u, found := GetStoredUser(tx, username)
 		if !found || !u.IsActive {
+			pbkdf2.Key(sha256.New, password, dummySalt, pbkdf2Iter, 32)
 			return nil
 		}
 		if !VerifyPassword(u.PasswordHash, password) {
@@ -407,7 +410,12 @@ func ShelfList(st *store.Store, username string) []ShelfEntry {
 			}
 			out = append(out, ShelfEntry{UID: uid, Readtime: string(v)})
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i].Readtime > out[j].Readtime })
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Readtime != out[j].Readtime {
+				return out[i].Readtime > out[j].Readtime
+			}
+			return out[i].UID < out[j].UID
+		})
 		return nil
 	})
 	return out

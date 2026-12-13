@@ -33,6 +33,8 @@ func (s *Server) sessionUserRec(r *http.Request) (string, bool, bool) {
 	return name, isAdmin, true
 }
 
+// adminGate требует активную админ-сессию всегда, даже при GOSOPDS_AUTH=off —
+// намеренно: admin-API не открывается вместе с публичным OPDS.
 func (s *Server) adminGate(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		_, isAdmin, ok := s.sessionUserRec(r)
