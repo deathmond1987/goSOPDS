@@ -245,3 +245,27 @@ test('вкладки «Настройки», «Телеграм-бот» и «П
     await expect(card.locator('table.grid'), tab).toHaveCount(1)
   }
 })
+
+test('секретная настройка: после сохранения показана маска «задан»', async ({ page }) => {
+  await login(page)
+  await page.goto('/admin?tab=telebot')
+  const row = page.locator('table.grid tbody tr').filter({ hasText: 'GOSOPDS_TELEBOT_API_TOKEN' })
+  const input = row.locator('input')
+  await expect(row.locator('.secretset')).toHaveCount(0)
+
+  await input.fill('7012345678:AAHfakeTOKENforUItest')
+  await row.getByRole('button', { name: 'Сохранить' }).click()
+  await expect(page.getByText('Сохранено: GOSOPDS_TELEBOT_API_TOKEN')).toBeVisible()
+
+  await expect(input).toHaveValue('')
+  const mask = row.locator('.secretset')
+  await expect(mask).toBeVisible()
+  await expect(mask).toContainText('••••••••')
+  await expect(mask).toContainText('задан')
+  await expect(input).toHaveAttribute('placeholder', 'введите новый, чтобы заменить')
+
+  await row.getByRole('button', { name: 'Сброс' }).click()
+  await expect(page.getByText('Сброшен default: GOSOPDS_TELEBOT_API_TOKEN')).toBeVisible()
+  await expect(row.locator('.secretset')).toHaveCount(0)
+  await expect(input).toHaveAttribute('placeholder', 'не задан')
+})

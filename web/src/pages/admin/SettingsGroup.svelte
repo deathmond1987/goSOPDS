@@ -76,13 +76,18 @@
           {:else if it.type === 'int'}
             <input type="number" bind:value={it.value} disabled={busy} />
           {:else if it.secret}
-            <input
-              type="password"
-              size="40"
-              bind:value={it.value}
-              placeholder={it.modified ? 'задан (скрыт)' : 'не задан'}
-              disabled={busy}
-            />
+            <div class="secretcell">
+              {#if it.modified}
+                <span class="secretset"><span class="secretmask">••••••••</span> задан</span>
+              {/if}
+              <input
+                type="password"
+                size="40"
+                bind:value={it.value}
+                placeholder={it.modified ? 'введите новый, чтобы заменить' : 'не задан'}
+                disabled={busy}
+              />
+            </div>
           {:else}
             <input type="text" size="40" bind:value={it.value} disabled={busy} />
           {/if}
@@ -101,4 +106,7 @@
   input[type='number'] { width: 6rem; }
   .small { font-size: 0.8rem; }
   button.ghost { background: transparent; color: inherit; }
+  .secretset { display: block; margin-bottom: 0.3rem; font-size: 0.85rem; color: var(--muted); }
+  .secretmask { letter-spacing: 0.15em; color: var(--fg); }
+  .secretcell input::placeholder { opacity: 1; }
 </style>
