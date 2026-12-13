@@ -51,28 +51,40 @@ func epubRootFile(zr *zip.Reader) (string, error) {
 		}
 	}
 	if container != nil {
-		rc, err := container.Open()
-		if err != nil {
-			return "", errEPUB
+		if fp, ok := containerOpf(zr, container); ok {
+			return fp, nil
 		}
-		defer rc.Close()
-		data, err := io.ReadAll(rc)
-		if err != nil {
-			return "", errEPUB
-		}
-		fp := containerRootPath(data)
-		if fp == "" {
-			return "", errEPUB
-		}
-		return fp, nil
-	}
-	if len(opfs) > 1 {
-		return "", errEPUB
 	}
 	if len(opfs) == 1 {
 		return opfs[0], nil
 	}
 	return "", errEPUB
+}
+
+func containerOpf(zr *zip.Reader, container *zip.File) (string, bool) {
+	rc, err := container.Open()
+	if err != nil {
+		return "", false
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return "", false
+	}
+	fp := containerRootPath(data)
+	if fp == "" || !zipHasName(zr, fp) {
+		return "", false
+	}
+	return fp, true
+}
+
+func zipHasName(zr *zip.Reader, name string) bool {
+	for _, zf := range zr.File {
+		if zf.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func containerRootPath(data []byte) string {
@@ -114,9 +126,8 @@ func extractOPFMeta(opf []byte, m *Meta) {
 	dec := xml.NewDecoder(bytes.NewReader(opf))
 	var stack []xmlElem
 	inPkg, inMeta := false, false
-	var capName string
+	var capName, capSpace string
 	var capBuf strings.Builder
-	capDone := false
 	var curIsMod, curIsAut bool
 	var hasTitle bool
 	var titleTxt string
@@ -138,9 +149,6 @@ func extractOPFMeta(opf []byte, m *Meta) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			stack = append(stack, xmlElem{t.Name.Local, t.Name.Space})
-			if capName != "" {
-				capDone = true
-			}
 			if !inMeta {
 				if t.Name.Space == opfNS && t.Name.Local == "package" {
 					inPkg = true
@@ -150,15 +158,15 @@ func extractOPFMeta(opf []byte, m *Meta) {
 				}
 				continue
 			}
-			if t.Name.Space == dcNS {
+			if t.Name.Space == dcNS && capName == "" {
 				switch t.Name.Local {
 				case "title":
 					if !hasTitle {
-						capName, capDone = "title", false
+						capName, capSpace = "title", dcNS
 						capBuf.Reset()
 					}
 				case "date":
-					capName, capDone = "date", false
+					capName, capSpace = "date", dcNS
 					capBuf.Reset()
 					curIsMod = false
 					for _, a := range t.Attr {
@@ -167,7 +175,7 @@ func extractOPFMeta(opf []byte, m *Meta) {
 						}
 					}
 				case "creator":
-					capName, capDone = "creator", false
+					capName, capSpace = "creator", dcNS
 					capBuf.Reset()
 					curIsAut = false
 					for _, a := range t.Attr {
@@ -177,15 +185,15 @@ func extractOPFMeta(opf []byte, m *Meta) {
 					}
 				case "language":
 					if !hasLang {
-						capName, capDone = "language", false
+						capName, capSpace = "language", dcNS
 						capBuf.Reset()
 					}
 				case "subject":
-					capName, capDone = "subject", false
+					capName, capSpace = "subject", dcNS
 					capBuf.Reset()
 				case "description":
 					if !hasDesc {
-						capName, capDone = "description", false
+						capName, capSpace = "description", dcNS
 						capBuf.Reset()
 					}
 				}
@@ -213,7 +221,7 @@ func extractOPFMeta(opf []byte, m *Meta) {
 				}
 			}
 		case xml.CharData:
-			if capName != "" && !capDone {
+			if capName != "" {
 				capBuf.Write(t)
 			}
 		case xml.EndElement:
@@ -221,7 +229,7 @@ func extractOPFMeta(opf []byte, m *Meta) {
 				stack = stack[:len(stack)-1]
 			}
 			if capName != "" {
-				if t.Name.Local != capName {
+				if t.Name.Local != capName || t.Name.Space != capSpace {
 					continue
 				}
 				text := capBuf.String()
@@ -259,8 +267,7 @@ func extractOPFMeta(opf []byte, m *Meta) {
 						descTxt, hasDesc = text, true
 					}
 				}
-				capName = ""
-				capDone = false
+				capName, capSpace = "", ""
 				continue
 			}
 			if t.Name.Space == opfNS && t.Name.Local == "metadata" {
