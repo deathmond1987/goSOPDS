@@ -155,7 +155,47 @@ func imageDataURI(n *fbNode, bins map[string]fbBinary) string {
 	if ct == "" {
 		ct = "image/jpeg"
 	}
-	return "data:" + ct + ";base64," + b.data
+	ct = sanitizeContentType(ct)
+	return html.EscapeString("data:" + ct + ";base64," + b.data)
+}
+
+const ctTokenChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~/"
+
+func sanitizeContentType(ct string) string {
+	for i := 0; i < len(ct); i++ {
+		c := ct[i]
+		if c <= ' ' || c >= 0x7f || strings.IndexByte(ctTokenChars, c) < 0 {
+			return "image/jpeg"
+		}
+	}
+	if ct == "" {
+		return "image/jpeg"
+	}
+	return ct
+}
+
+func safeLinkHref(href string) (string, bool) {
+	h := strings.Map(func(r rune) rune {
+		if r <= ' ' || r == 0x7f {
+			return -1
+		}
+		return r
+	}, href)
+	if h == "" {
+		return "", false
+	}
+	switch h[0] {
+	case '#', '/', '?':
+		return h, true
+	}
+	if i := strings.IndexByte(h, ':'); i > 0 {
+		switch strings.ToLower(h[:i]) {
+		case "http", "https", "mailto":
+			return h, true
+		}
+		return "", false
+	}
+	return h, true
 }
 
 const viewCSS = `body{background:#16161d;color:#dcdcdc;font-family:Georgia,'Times New Roman',serif;max-width:46em;margin:0 auto;padding:1.5em 1em;line-height:1.55}
@@ -262,9 +302,13 @@ func writeInline(out *strings.Builder, n *fbNode, bins map[string]fbBinary) {
 		case "style":
 			writeInline(out, c, bins)
 		case "a":
-			out.WriteString("<a href=\"" + html.EscapeString(attrVal(c, "href")) + "\">")
-			writeInline(out, c, bins)
-			out.WriteString("</a>")
+			if href, ok := safeLinkHref(attrVal(c, "href")); ok {
+				out.WriteString("<a href=\"" + html.EscapeString(href) + "\">")
+				writeInline(out, c, bins)
+				out.WriteString("</a>")
+			} else {
+				writeInline(out, c, bins)
+			}
 		case "image":
 			if u := imageDataURI(c, bins); u != "" {
 				out.WriteString("<img src=\"" + u + "\" alt=\"\">")
