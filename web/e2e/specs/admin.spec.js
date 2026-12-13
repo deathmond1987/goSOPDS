@@ -17,6 +17,7 @@ test('вкладки админки переключаются', async ({ page }
   await expect(page).toHaveURL(/tab=torrent/)
   await expect(page.getByRole('heading', { name: 'Состояние' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Настройки torrent' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Слежение за booktracker' })).toBeVisible()
   await page.getByRole('button', { name: 'Телеграм-бот', exact: true }).click()
   await expect(page).toHaveURL(/tab=telebot/)
   await page.getByRole('button', { name: 'Прокси', exact: true }).click()
@@ -32,6 +33,7 @@ test('настройки бота и torrent вынесены на отдель�
   await page.goto('/admin?tab=settings')
   await expect(page.locator('table.grid').getByText('GOSOPDS_TELEBOT_ENABLE')).toHaveCount(0)
   await expect(page.locator('table.grid').getByText('GOSOPDS_TORRENT_ENABLED')).toHaveCount(0)
+  await expect(page.locator('table.grid').getByText('GOSOPDS_PROXY')).toHaveCount(0)
   await expect(page.getByText('вынесены на отдельные вкладки')).toBeVisible()
 
   await page.goto('/admin?tab=telebot')

@@ -4,12 +4,30 @@
   let status = $state(null)
   let items = $state([])
   let values = $state({})
-  let rtStatus = $state(null)
-  let rtItems = $state([])
-  let rtValues = $state({})
+  let btStatus = $state(null)
+  let btItems = $state([])
+  let btValues = $state({})
   let error = $state('')
   let msg = $state('')
   let busy = $state(false)
+  let toast = $state('')
+  let savedKeys = $state({})
+  let toastTimer = null
+
+  function notify(text) {
+    toast = text
+    if (toastTimer) clearTimeout(toastTimer)
+    toastTimer = setTimeout(() => { toast = '' }, 4000)
+  }
+
+  function markSaved(key) {
+    savedKeys = { ...savedKeys, [key]: true }
+    setTimeout(() => {
+      const next = { ...savedKeys }
+      delete next[key]
+      savedKeys = next
+    }, 4000)
+  }
 
   const activityLabels = {
     idle: 'ожидание',
@@ -31,21 +49,21 @@
 
   async function load() {
     try {
-      const [d, s, rt] = await Promise.all([
+      const [d, s, bt] = await Promise.all([
         api.adminTorrentStatus(),
         api.adminSettings(),
-        api.adminRutrackerStatus(),
+        api.adminBooktrackerStatus(),
       ])
       status = d
-      rtStatus = rt
+      btStatus = bt
       items = s.items.filter((it) => it.key.startsWith('GOSOPDS_TORRENT_'))
       const v = {}
       for (const it of items) v[it.key] = it.value
       values = v
-      rtItems = s.items.filter((it) => it.key.startsWith('GOSOPDS_RUTRACKER_'))
-      const rv = {}
-      for (const it of rtItems) rv[it.key] = it.value
-      rtValues = rv
+      btItems = s.items.filter((it) => it.key.startsWith('GOSOPDS_BOOKTRACKER_'))
+      const bv = {}
+      for (const it of btItems) bv[it.key] = it.value
+      btValues = bv
       error = ''
     } catch (e) {
       error = e.message
@@ -82,9 +100,12 @@
     try {
       await api.adminSaveSetting(key, value)
       msg = `Сохранено: ${key}`
+      markSaved(key)
+      notify(`✓ ${key} сохранено`)
       await load()
     } catch (e) {
       msg = `Ошибка: ${e.message}`
+      notify(`✗ ${key}: ${e.message}`)
     } finally {
       busy = false
     }
@@ -132,12 +153,12 @@
     }
   }
 
-  async function checkRutracker() {
+  async function checkBooktracker() {
     busy = true
     msg = ''
     try {
-      const d = await api.adminRutrackerCheck()
-      msg = d.ok ? 'Проверка rutracker выполнена' : `Проверка rutracker: ${d.status?.last_error || 'ошибка'}`
+      const d = await api.adminBooktrackerCheck()
+      msg = d.ok ? 'Проверка темы выполнена' : `Ошибка проверки: ${d.status?.last_error || 'неизвестно'}`
       await load()
     } catch (e) {
       msg = `Ошибка: ${e.message}`
@@ -145,6 +166,7 @@
       busy = false
     }
   }
+
 </script>
 
 {#if error}
@@ -154,6 +176,10 @@
 {:else}
   {#if msg}
     <p class="muted">{msg}</p>
+  {/if}
+
+  {#if toast}
+    <div class="toast">{toast}</div>
   {/if}
 
   <div class="card">
@@ -222,7 +248,10 @@
       <tbody>
         {#each items as it (it.key)}
           <tr>
-            <td>{it.desc}</td>
+            <td>
+              {it.desc}
+              {#if savedKeys[it.key]}<span class="saved-badge">✓ сохранено</span>{/if}
+            </td>
             <td>
               {#if it.type === 'bool'}
                 <input
@@ -257,64 +286,63 @@
       </tbody>
     </table>
   </div>
+
   <div class="card">
-    <h2>Слежение за rutracker</h2>
-    {#if rtStatus}
+    <h2>Слежение за booktracker</h2>
+    {#if btStatus}
       <table class="grid">
         <tbody>
           <tr>
             <td>Опрос включён</td>
-            <td>{rtStatus.enabled ? 'да' : 'нет'}</td>
+            <td>{btStatus.enabled ? 'да' : 'нет'}</td>
           </tr>
           <tr>
             <td>Тема</td>
             <td>
-              {rtStatus.url || '—'}
-              {#if rtStatus.topic_id}
-                <span class="muted">(t={rtStatus.topic_id})</span>
+              {btStatus.url || '—'}
+              {#if btStatus.topic_id}
+                <span class="muted">(t={btStatus.topic_id})</span>
               {/if}
             </td>
           </tr>
           <tr>
-            <td>Последняя проверка</td>
-            <td>{rtStatus.last_check || '—'}</td>
+            <td>Интервал проверки</td>
+            <td>{btStatus.interval_seconds} c</td>
           </tr>
-          {#if rtStatus.last_error}
+          <tr>
+            <td>Автоприменение</td>
+            <td>{btStatus.auto_apply ? 'да (дельта-докачка новой версии)' : 'нет (только уведомление)'}</td>
+          </tr>
+          <tr>
+            <td>Последняя проверка</td>
+            <td>{btStatus.last_check || '—'}</td>
+          </tr>
+          {#if btStatus.last_error}
             <tr>
               <td>Ошибка</td>
-              <td class="err">{rtStatus.last_error}</td>
+              <td class="err">{btStatus.last_error}</td>
             </tr>
           {/if}
-          {#if rtStatus.warning}
-            <tr>
-              <td>Предупреждение</td>
-              <td>{rtStatus.warning}</td>
-            </tr>
-          {/if}
-          <tr>
-            <td>Torrent-файл</td>
-            <td>{rtStatus.torrent_file ? rtStatus.torrent_file : '—'}</td>
-          </tr>
           <tr>
             <td>Текущий info hash</td>
-            <td><code>{rtStatus.current_hash || '—'}</code></td>
+            <td><code>{btStatus.current_hash || '—'}</code></td>
           </tr>
           <tr>
             <td>Обнаружено / применено</td>
             <td>
-              <code>{rtStatus.detected_hash || '—'}</code> / <code>{rtStatus.applied_hash || '—'}</code>
+              <code>{btStatus.detected_hash || '—'}</code> / <code>{btStatus.applied_hash || '—'}</code>
             </td>
           </tr>
           <tr>
             <td>Последнее применение</td>
-            <td>{rtStatus.applied_at || '—'}</td>
+            <td>{btStatus.applied_at || '—'}</td>
           </tr>
         </tbody>
       </table>
       <p>
-        <button disabled={busy} onclick={checkRutracker}>Проверить сейчас</button>
-        <a href={rtStatus.login_url || 'https://rutracker.org/forum/login.php'} target="_blank" rel="noopener">
-          Открыть rutracker
+        <button disabled={busy} onclick={checkBooktracker}>Проверить сейчас</button>
+        <a href={btStatus.url || btStatus.default_url} target="_blank" rel="noopener">
+          Открыть booktracker
         </a>
       </p>
     {/if}
@@ -327,31 +355,25 @@
         </tr>
       </thead>
       <tbody>
-        {#each rtItems as it (it.key)}
+        {#each btItems as it (it.key)}
           <tr>
-            <td>{it.desc}</td>
+            <td>
+              {it.desc}
+              {#if savedKeys[it.key]}<span class="saved-badge">✓ сохранено</span>{/if}
+            </td>
             <td>
               {#if it.type === 'bool'}
                 <input
                   type="checkbox"
-                  checked={rtValues[it.key] === 'true'}
+                  checked={btValues[it.key] === 'true'}
                   onchange={(e) => save(it.key, e.target.checked ? 'true' : 'false')}
-                />
-              {:else if it.secret}
-                <input
-                  type="password"
-                  placeholder="не задан"
-                  value=""
-                  onblur={(e) => {
-                    if (e.target.value) save(it.key, e.target.value)
-                  }}
                 />
               {:else}
                 <input
                   type="text"
-                  value={rtValues[it.key] || ''}
+                  value={btValues[it.key] || ''}
                   onblur={(e) => {
-                    if (e.target.value !== (rtValues[it.key] || '')) save(it.key, e.target.value)
+                    if (e.target.value !== (btValues[it.key] || '')) save(it.key, e.target.value)
                   }}
                 />
               {/if}
@@ -371,4 +393,19 @@
   .fill { background: var(--accent); height: 8px; border-radius: 4px; }
   .err { color: #e66; }
   h2 { margin-top: 0; }
+  .toast {
+    position: fixed; bottom: 1.5rem; right: 1.5rem; z-index: 100;
+    background: var(--accent, #2a7); color: #fff;
+    padding: 0.6rem 1rem; border-radius: 6px;
+    box-shadow: 0 2px 8px rgba(0,0,0,.4);
+    animation: toast-in .2s ease-out;
+  }
+  .saved-badge {
+    display: inline-block; margin-left: 0.5rem;
+    color: #2a7; font-size: 0.8rem; font-weight: 600;
+  }
+  @keyframes toast-in {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
 </style>

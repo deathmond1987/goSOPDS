@@ -16,10 +16,10 @@ import (
 	"testing"
 
 	"gosopds/internal/auth"
+	"gosopds/internal/booktracker"
 	"gosopds/internal/config"
 	"gosopds/internal/covers"
 	"gosopds/internal/opds"
-	"gosopds/internal/rutracker"
 	"gosopds/internal/scan"
 	"gosopds/internal/store"
 	"gosopds/internal/testcorpus"
@@ -65,6 +65,7 @@ func newFullServer(t *testing.T) *fullServer {
 		CoverQuality:   75,
 		AdminUser:      "admin",
 		AdminPass:      "secret123",
+		TelebotAPIBase: "http://127.0.0.1:1",
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if _, err := scan.New(st, cfg, log).Scan(t.Context()); err != nil {
@@ -80,7 +81,7 @@ func newFullServer(t *testing.T) *fullServer {
 	opdsSrv.Register(mux)
 	webSrv := web.NewServer(st, cv, cfg)
 	webSrv.SetTorrentEngine(torrent.NewEngine(st, cfg, log))
-	webSrv.SetRutrackerWatcher(rutracker.NewWatcher(st, cfg, log))
+	webSrv.SetBooktrackerWatcher(booktracker.NewWatcher(st, log))
 	webSrv.Register(mux)
 	return &fullServer{t: t, st: st, cfg: cfg, rootLib: rootLib, Handler: opdsSrv.Handler(mux), Man: man}
 }
@@ -397,6 +398,48 @@ func TestFullServerOPDSFeeds(t *testing.T) {
 	}
 }
 
+func TestFullServerBooktracker(t *testing.T) {
+	fs := newFullServer(t)
+	if w := fs.get("/api/admin/booktracker"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("anon booktracker: code = %d, want 401", w.Code)
+	}
+	cookie := fs.login("admin", "secret123")
+	var st struct {
+		Enabled   bool   `json:"enabled"`
+		URL       string `json:"url"`
+		MagnetSet bool   `json:"magnet_set"`
+		Default   string `json:"default_url"`
+	}
+	if w := fs.getAs("/api/admin/booktracker", cookie); w.Code != http.StatusOK {
+		t.Fatalf("booktracker status: code = %d", w.Code)
+	} else {
+		fs.decode(w, &st)
+		if !st.Enabled || st.URL == "" || st.MagnetSet || !strings.Contains(st.Default, "booktracker.org") {
+			t.Errorf("booktracker status = %+v", st)
+		}
+	}
+	if w := fs.putSetting("GOSOPDS_BOOKTRACKER_INTERVAL", "30", cookie); w.Code != http.StatusBadRequest {
+		t.Errorf("interval < 60: code = %d, want 400", w.Code)
+	}
+	if w := fs.putSetting("GOSOPDS_BOOKTRACKER_URL", "не-url", cookie); w.Code != http.StatusOK {
+		t.Fatalf("bad url save: code = %d", w.Code)
+	}
+	var check struct {
+		OK     bool `json:"ok"`
+		Status struct {
+			LastError string `json:"last_error"`
+		} `json:"status"`
+	}
+	w := fs.do(http.MethodPost, "/api/admin/booktracker/check", nil, cookie)
+	if w.Code != http.StatusOK {
+		t.Fatalf("check: code = %d, body: %s", w.Code, w.Body.String())
+	}
+	fs.decode(w, &check)
+	if check.OK || !strings.Contains(check.Status.LastError, "id темы") {
+		t.Errorf("check result = %+v", check)
+	}
+}
+
 func TestFullServerAdminFlow(t *testing.T) {
 	fs := newFullServer(t)
 	if w := fs.get("/api/admin/settings"); w.Code != http.StatusUnauthorized {
@@ -416,8 +459,8 @@ func TestFullServerAdminFlow(t *testing.T) {
 		} `json:"items"`
 	}
 	fs.decode(fs.getAs("/api/admin/settings", cookie), &list)
-	if len(list.Items) != 52 {
-		t.Fatalf("settings = %d, want 52", len(list.Items))
+	if len(list.Items) != 48 {
+		t.Fatalf("settings = %d, want 48", len(list.Items))
 	}
 	restart := 0
 	seen := map[string]bool{}
@@ -430,7 +473,7 @@ func TestFullServerAdminFlow(t *testing.T) {
 	if restart != 19 {
 		t.Errorf("restart settings = %d, want 19", restart)
 	}
-	for _, key := range []string{"GOSOPDS_TITLE", "GOSOPDS_AUTH", "GOSOPDS_FB2TOEPUB", "GOSOPDS_SCAN_WATCH_INTERVAL", "GOSOPDS_PROXY", "GOSOPDS_TELEBOT_ENABLE", "GOSOPDS_TELEBOT_API_TOKEN", "GOSOPDS_TELEBOT_BOOKSPERPAGE", "GOSOPDS_TORRENT_MAGNET", "GOSOPDS_TORRENT_TORRENT", "GOSOPDS_TORRENT_PRUNE", "GOSOPDS_TORRENT_DIR"} {
+	for _, key := range []string{"GOSOPDS_TITLE", "GOSOPDS_AUTH", "GOSOPDS_FB2TOEPUB", "GOSOPDS_SCAN_WATCH_INTERVAL", "GOSOPDS_PROXY", "GOSOPDS_TELEBOT_ENABLE", "GOSOPDS_TELEBOT_API_TOKEN", "GOSOPDS_TELEBOT_BOOKSPERPAGE", "GOSOPDS_TORRENT_MAGNET", "GOSOPDS_TORRENT_TORRENT", "GOSOPDS_TORRENT_PRUNE", "GOSOPDS_TORRENT_DIR", "GOSOPDS_BOOKTRACKER_ENABLE", "GOSOPDS_BOOKTRACKER_URL", "GOSOPDS_BOOKTRACKER_INTERVAL", "GOSOPDS_BOOKTRACKER_AUTOAPPLY", "GOSOPDS_BOOKTRACKER_NOTIFY"} {
 		if !seen[key] {
 			t.Errorf("setting %s missing", key)
 		}
@@ -466,23 +509,6 @@ func TestFullServerAdminFlow(t *testing.T) {
 	}
 	if w := fs.do(http.MethodPost, "/api/admin/torrent/stop", nil, cookie); w.Code != http.StatusOK {
 		t.Errorf("stop: code = %d", w.Code)
-	}
-	if w := fs.get("/api/admin/rutracker"); w.Code != http.StatusUnauthorized {
-		t.Errorf("anon rutracker status: code = %d, want 401", w.Code)
-	}
-	var rs struct {
-		MagnetSet bool `json:"magnet_set"`
-	}
-	if w := fs.getAs("/api/admin/rutracker", cookie); w.Code != http.StatusOK {
-		t.Errorf("rutracker status: code = %d", w.Code)
-	} else {
-		fs.decode(w, &rs)
-		if rs.MagnetSet {
-			t.Errorf("rutracker status = %+v, want empty magnet", rs)
-		}
-	}
-	if w := fs.do(http.MethodPost, "/api/admin/rutracker/check", nil, cookie); w.Code != http.StatusOK {
-		t.Errorf("rutracker check without URL: code = %d, want 200 (error in status)", w.Code)
 	}
 	if w := fs.get("/api/admin/telegram/test"); w.Code != http.StatusUnauthorized {
 		t.Errorf("anon telegram test: code = %d, want 401", w.Code)

@@ -11,11 +11,11 @@ import (
 
 	"github.com/robfig/cron/v3"
 	"gosopds/internal/auth"
+	"gosopds/internal/booktracker"
 	"gosopds/internal/bot"
 	"gosopds/internal/config"
 	"gosopds/internal/covers"
 	"gosopds/internal/opds"
-	"gosopds/internal/rutracker"
 	"gosopds/internal/scan"
 	"gosopds/internal/search"
 	"gosopds/internal/store"
@@ -133,21 +133,26 @@ func Run(ctx context.Context, args []string) error {
 	opdsSrv.Register(mux)
 	webSrv := web.NewServer(st, cv, cfg)
 	webSrv.SetBaseContext(ctx)
+	if _, explicit := os.LookupEnv("GOSOPDS_TORRENT_MAGNET"); !explicit {
+		if err := torrent.SeedDefaultMagnet(st); err != nil {
+			log.Warn("gosopds: не удалось записать magnet по умолчанию", "error", err)
+		}
+	}
 	trEngine := torrent.NewEngine(st, cfg, log)
 	trEngine.SetScanCallback(runScan)
 	go trEngine.Run(ctx)
 	webSrv.SetTorrentEngine(trEngine)
-	rtWatcher := rutracker.NewWatcher(st, cfg, log)
-	rtWatcher.SetOnApply(func(string) { go func() { _ = trEngine.Resync(context.Background()) }() })
-	rtWatcher.SetNotifier(func(text string) {
+	btWatcher := booktracker.NewWatcher(st, log)
+	btWatcher.SetOnApply(func(string) { go func() { _ = trEngine.Resync(context.Background()) }() })
+	btWatcher.SetNotifier(func(text string) {
 		go func() {
 			if errs := bot.Notify(st, cfg, text); len(errs) > 0 {
-				log.Warn("rutracker: не удалось отправить уведомление в telegram", "errors", errs)
+				log.Warn("booktracker: не удалось отправить уведомление в telegram", "errors", errs)
 			}
 		}()
 	})
-	go rtWatcher.Run(ctx)
-	webSrv.SetRutrackerWatcher(rtWatcher)
+	go btWatcher.Run(ctx)
+	webSrv.SetBooktrackerWatcher(btWatcher)
 	webSrv.Register(mux)
 
 	srv := &http.Server{

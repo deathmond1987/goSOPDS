@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
 	"gosopds/internal/charset"
@@ -212,7 +213,27 @@ td,th{border:1px solid #555;padding:.3em .6em}
 th{background:#22222c}
 img{max-width:100%;height:auto}
 a{color:#82aaff}
-.fb2-desc{margin-bottom:2em;border-bottom:1px solid #333;padding-bottom:1em}`
+.fb2-desc{margin-bottom:2em;border-bottom:1px solid #333;padding-bottom:1em;overflow:hidden}
+img.cover{float:right;width:11em;max-width:45%;margin:0 0 1em 1.2em;border-radius:6px;box-shadow:0 4px 16px rgba(0,0,0,.5)}
+.toolbar{position:sticky;top:0;z-index:10;display:flex;gap:.5em;align-items:center;background:#1e1e28ee;backdrop-filter:blur(4px);border:1px solid #333;border-radius:8px;padding:.4em .7em;margin-bottom:1.5em;font-family:system-ui,sans-serif;font-size:.85em}
+.toolbar a,.toolbar button{color:#dcdcdc;background:#2a2a38;border:1px solid #444;border-radius:6px;padding:.25em .7em;cursor:pointer;text-decoration:none;font:inherit}
+.toolbar a:hover,.toolbar button:hover{border-color:#82aaff;color:#82aaff}
+.toolbar .grow{flex:1}
+.toc{background:#1c1c26;border:1px solid #333;border-radius:8px;padding:1em 1.4em;margin-bottom:2em;font-family:system-ui,sans-serif}
+.toc h2{margin-top:0}
+.toc ul{list-style:none;margin:0;padding-left:1.1em}
+.toc>ul{padding-left:0}
+.toc li{margin:.25em 0}
+.toc a{color:#9ab8e8;text-decoration:none}
+.toc a:hover{text-decoration:underline}
+.top-link{display:block;text-align:center;margin:2em 0 1em;color:#8888a0;text-decoration:none;font-family:system-ui,sans-serif;font-size:.9em}
+.top-link:hover{color:#82aaff}`
+
+type tocEntry struct {
+	id    string
+	title string
+	depth int
+}
 
 func fb2ToHTML(data []byte, bookTitle string) ([]byte, error) {
 	root, err := parseFB2Tree(charset.ToUTF8(data))
@@ -220,29 +241,85 @@ func fb2ToHTML(data []byte, bookTitle string) ([]byte, error) {
 		return nil, err
 	}
 	bins := fb2Binaries(root)
-	var out strings.Builder
-	out.WriteString("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">\n")
-	out.WriteString("<title>" + html.EscapeString(bookTitle) + "</title>\n")
-	out.WriteString("<style>" + viewCSS + "</style>\n")
-	out.WriteString("</head><body>\n")
-	if desc := kid(root, "description"); desc != nil {
-		writeDescription(&out, desc)
-	}
-	if body := kid(root, "body"); body != nil {
-		for _, c := range body.children {
-			writeNode(&out, c, bins)
+	var body strings.Builder
+	var toc []tocEntry
+	secNum := 0
+	if bodyNode := kid(root, "body"); bodyNode != nil {
+		for _, c := range bodyNode.children {
+			writeNode(&body, c, bins, &secNum, &toc, 0)
 		}
 	}
+	var out strings.Builder
+	out.WriteString("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">\n")
+	out.WriteString("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+	out.WriteString("<title>" + html.EscapeString(bookTitle) + "</title>\n")
+	out.WriteString("<style>" + viewCSS + "</style>\n")
+	out.WriteString("</head><body id=\"top\">\n")
+	out.WriteString("<div class=\"toolbar\">\n")
+	out.WriteString("<a href=\"#toc\">☰ Содержание</a>\n")
+	out.WriteString("<button onclick=\"chFont(-1)\" title=\"Уменьшить шрифт\">A−</button>\n")
+	out.WriteString("<button onclick=\"chFont(1)\" title=\"Увеличить шрифт\">A+</button>\n")
+	out.WriteString("<span class=\"grow\"></span>\n")
+	out.WriteString("<a href=\"#top\" title=\"Наверх\">↑</a>\n")
+	out.WriteString("</div>\n")
+	if desc := kid(root, "description"); desc != nil {
+		writeDescription(&out, desc, bins)
+	}
+	if len(toc) > 1 {
+		out.WriteString("<nav class=\"toc\" id=\"toc\"><h2>Содержание</h2><ul>")
+		writeTOC(&out, toc, 0)
+		out.WriteString("</ul></nav>\n")
+	}
+	out.WriteString(body.String())
+	out.WriteString("<a class=\"top-link\" href=\"#top\">↑ Наверх</a>\n")
+	out.WriteString("<script>function chFont(d){var b=document.body,s=parseFloat(getComputedStyle(b).fontSize);s=Math.min(30,Math.max(11,s+d));b.style.fontSize=s+'px';localStorage.setItem('fb2font',s)}</script>\n")
 	out.WriteString("</body></html>\n")
 	return []byte(out.String()), nil
 }
 
-func writeDescription(out *strings.Builder, desc *fbNode) {
+func writeTOC(out *strings.Builder, toc []tocEntry, depth int) {
+	out.WriteString("<ul>")
+	for _, e := range toc {
+		if e.depth != depth {
+			continue
+		}
+		out.WriteString("<li><a href=\"#" + e.id + "\">" + html.EscapeString(e.title) + "</a></li>")
+	}
+	for _, e := range toc {
+		if e.depth == depth {
+			writeTOC(out, toc, depth+1)
+			break
+		}
+	}
+	out.WriteString("</ul>")
+}
+
+func nodeText(n *fbNode) string {
+	var sb strings.Builder
+	var walk func(*fbNode)
+	walk = func(n *fbNode) {
+		sb.WriteString(n.text.String())
+		for _, c := range n.children {
+			walk(c)
+		}
+	}
+	walk(n)
+	return strings.TrimSpace(sb.String())
+}
+
+func writeDescription(out *strings.Builder, desc *fbNode, bins map[string]fbBinary) {
 	ti := kid(desc, "title-info")
 	if ti == nil {
 		return
 	}
 	out.WriteString("<div class=\"fb2-desc\">\n")
+	if cp := kid(ti, "coverpage"); cp != nil {
+		if img := kid(cp, "image"); img != nil {
+			if u := imageDataURI(img, bins); u != "" {
+				out.WriteString("<img class=\"cover\" src=\"" + u + "\" alt=\"Обложка\">\n")
+			}
+		}
+	}
 	if bt := kid(ti, "book-title"); bt != nil {
 		out.WriteString("<h1>" + html.EscapeString(strings.TrimSpace(bt.text.String())) + "</h1>\n")
 	}
@@ -319,10 +396,19 @@ func writeInline(out *strings.Builder, n *fbNode, bins map[string]fbBinary) {
 	}
 }
 
-func writeNode(out *strings.Builder, n *fbNode, bins map[string]fbBinary) {
+func writeNode(out *strings.Builder, n *fbNode, bins map[string]fbBinary, secNum *int, toc *[]tocEntry, depth int) {
 	switch n.name.Local {
 	case "section":
-		out.WriteString("<section>\n")
+		*secNum++
+		id := "sec" + strconv.Itoa(*secNum)
+		titleText := ""
+		if t := kid(n, "title"); t != nil {
+			titleText = nodeText(t)
+		}
+		if titleText != "" {
+			*toc = append(*toc, tocEntry{id: id, title: titleText, depth: depth})
+		}
+		out.WriteString("<section id=\"" + id + "\">\n")
 		if t := kid(n, "title"); t != nil {
 			out.WriteString("<h2>")
 			pts := kids(t, "p")
@@ -339,7 +425,7 @@ func writeNode(out *strings.Builder, n *fbNode, bins map[string]fbBinary) {
 			if c.name.Local == "title" {
 				continue
 			}
-			writeNode(out, c, bins)
+			writeNode(out, c, bins, secNum, toc, depth+1)
 		}
 		out.WriteString("</section>\n")
 	case "p":
@@ -349,7 +435,7 @@ func writeNode(out *strings.Builder, n *fbNode, bins map[string]fbBinary) {
 	case "poem", "stanza":
 		out.WriteString("<div class=\"" + n.name.Local + "\">\n")
 		for _, c := range n.children {
-			writeNode(out, c, bins)
+			writeNode(out, c, bins, secNum, toc, depth)
 		}
 		out.WriteString("</div>\n")
 	case "v":
@@ -363,7 +449,7 @@ func writeNode(out *strings.Builder, n *fbNode, bins map[string]fbBinary) {
 		}
 		out.WriteString("<blockquote" + cls + ">\n")
 		for _, c := range n.children {
-			writeNode(out, c, bins)
+			writeNode(out, c, bins, secNum, toc, depth)
 		}
 		out.WriteString("</blockquote>\n")
 	case "table":
@@ -381,7 +467,7 @@ func writeNode(out *strings.Builder, n *fbNode, bins map[string]fbBinary) {
 	case "text-author":
 	default:
 		for _, c := range n.children {
-			writeNode(out, c, bins)
+			writeNode(out, c, bins, secNum, toc, depth)
 		}
 	}
 }

@@ -44,7 +44,7 @@
           <a href={b.links.convert_mobi}>MOBI</a>
         {/if}
         {#if b.links.viewhtml}
-          <a href={b.links.viewhtml} target="_blank">Полистать</a>
+          <Link href={`/read/${b.uid}`}>Полистать</Link>
         {/if}
       </div>
     </div>

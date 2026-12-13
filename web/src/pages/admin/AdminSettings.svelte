@@ -7,9 +7,10 @@
 
   function hidden(key) {
     return (
+      key === 'GOSOPDS_PROXY' ||
       key.startsWith('GOSOPDS_TORRENT_') ||
       key.startsWith('GOSOPDS_TELEBOT_') ||
-      key.startsWith('GOSOPDS_RUTRACKER_')
+      key.startsWith('GOSOPDS_BOOKTRACKER_')
     )
   }
 
@@ -33,6 +34,6 @@
 {:else if !items.length}
   <div class="card">Загрузка...</div>
 {:else}
-  <p class="muted">Настройки Telegram-бота, torrent и rutracker вынесены на отдельные вкладки.</p>
+  <p class="muted">Настройки Telegram-бота, torrent, прокси и слежения за booktracker вынесены на отдельные вкладки.</p>
   <SettingsGroup {items} onChanged={load} />
 {/if}

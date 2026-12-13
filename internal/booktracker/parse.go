@@ -1,4 +1,4 @@
-package rutracker
+package booktracker
 
 import (
 	"fmt"
@@ -14,29 +14,29 @@ var digitsRe = regexp.MustCompile(`^\d+$`)
 func parseTopicID(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", fmt.Errorf("rutracker: пустая ссылка на тему")
+		return "", fmt.Errorf("booktracker: пустая ссылка на тему")
 	}
 	if digitsRe.MatchString(raw) {
 		return raw, nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("rutracker: разбор ссылки на тему: %v", err)
+		return "", fmt.Errorf("booktracker: разбор ссылки на тему: %v", err)
 	}
 	if id := strings.TrimSpace(u.Query().Get("t")); id != "" {
 		if digitsRe.MatchString(id) {
 			return id, nil
 		}
 	}
-	return "", fmt.Errorf("rutracker: не удалось извлечь id темы из %q", raw)
+	return "", fmt.Errorf("booktracker: не удалось извлечь id темы из %q", raw)
 }
 
-func topicURLFor(raw, topicID string) (string, error) {
+func topicURLFor(raw, topicID string) string {
 	raw = strings.TrimSpace(raw)
 	if u, err := url.Parse(raw); err == nil && u.Scheme != "" && u.Host != "" {
-		return raw, nil
+		return raw
 	}
-	return fmt.Sprintf("%s/forum/viewtopic.php?t=%s", defaultBase, topicID), nil
+	return fmt.Sprintf("%s/viewtopic.php?t=%s", defaultBase, topicID)
 }
 
 type MagnetRef struct {
@@ -45,16 +45,14 @@ type MagnetRef struct {
 }
 
 var (
-	magnetPlainRe  = regexp.MustCompile(`magnet:[^"'\s<>]+`)
-	magnetEncRe    = regexp.MustCompile(`magnet%3[aA]%3[fF][^"'\s<>]*`)
-	downloadRe     = regexp.MustCompile(`(?:dl|l)\.php\?[^"'\s<>]*\bu=([^"'\s<>]+)`)
-	torrentLinkRe  = regexp.MustCompile(`(?:https?://[^\s"'<>]+|(?:\.\./)*)?[\w./-]*dl\.php\?t=\d+[^"'\s<>]*`)
-	torrentParamRe = regexp.MustCompile(`(?:dl|l)\.php\?[^"'\s<>]*\bu=([^"'\s<>]+)`)
+	magnetPlainRe = regexp.MustCompile(`magnet:[^"'\s<>]+`)
+	magnetEncRe   = regexp.MustCompile(`magnet%3[aA]%3[fF][^"'\s<>]*`)
+	downloadRe    = regexp.MustCompile(`(?:dl|l)\.php\?[^"'\s<>]*\bu=([^"'\s<>]+)`)
 )
 
 // ExtractMagnets находит magnet-ссылки в HTML темы (прямые, URL-кодированные
-// и через download-ссылки rutracker), возвращает их в порядке появления,
-// дубликаты по info-hash отсеиваются (сохраняется последнее вхождение).
+// и через download-ссылки), возвращает их в порядке появления; дубликаты
+// по info-hash отсеиваются (сохраняется последнее вхождение).
 func ExtractMagnets(html string) []MagnetRef {
 	html = strings.ReplaceAll(html, "&amp;", "&")
 
@@ -88,47 +86,6 @@ func ExtractMagnets(html string) []MagnetRef {
 		add(m[1], true)
 	}
 	return refs
-}
-
-// ExtractTorrentLinks находит в HTML темы ссылки на .torrent-файл
-// (dl.php?t=<id> и download-ссылки с u=...*.torrent) и резолвит их
-// относительно URL темы в абсолютные.
-func ExtractTorrentLinks(html, topicURL string) []string {
-	html = strings.ReplaceAll(html, "&amp;", "&")
-	base, err := url.Parse(topicURL)
-	if err != nil || base.Scheme == "" || base.Host == "" {
-		return nil
-	}
-	var out []string
-	seen := map[string]bool{}
-	add := func(raw string, decode bool) {
-		raw = strings.TrimRight(raw, `"',;`)
-		if decode {
-			if d, err := url.QueryUnescape(raw); err == nil {
-				raw = d
-			}
-		}
-		if decode && !strings.HasSuffix(strings.ToLower(raw), ".torrent") {
-			return
-		}
-		ref, err := base.Parse(raw)
-		if err != nil || (ref.Scheme != "http" && ref.Scheme != "https") {
-			return
-		}
-		u := ref.String()
-		if seen[u] {
-			return
-		}
-		seen[u] = true
-		out = append(out, u)
-	}
-	for _, m := range torrentLinkRe.FindAllString(html, -1) {
-		add(m, false)
-	}
-	for _, m := range torrentParamRe.FindAllStringSubmatch(html, -1) {
-		add(m[1], true)
-	}
-	return out
 }
 
 // PickLatest выбирает magnet для применения:

@@ -14,6 +14,7 @@ import (
 
 	"gosopds/internal/config"
 	"gosopds/internal/store"
+	"gosopds/internal/torrent"
 )
 
 type settingDef struct {
@@ -65,19 +66,15 @@ var settingRegistry = []settingDef{
 	{Key: "GOSOPDS_TELEBOT_BOOKSPERPAGE", Default: "10", Type: "int", Desc: "Книг на страницу выдачи бота"},
 	{Key: "GOSOPDS_TELEBOT_MAXFILESIZE", Default: "52428800", Type: "int", Desc: "Максимальный размер отправляемого файла, байт"},
 	{Key: "GOSOPDS_TELEBOT_MAXANNOTATIONLENGTH", Default: "300", Type: "int", Desc: "Длина аннотации в карточке книги бота"},
-	{Key: "GOSOPDS_TORRENT_MAGNET", Default: "", Type: "string", Desc: "Magnet-ссылка раздачи: при сохранении начинаются верификация и докачка недостающего"},
+	{Key: "GOSOPDS_TORRENT_MAGNET", Default: torrent.DefaultMagnet, Type: "string", Desc: "Magnet-ссылка раздачи (по умолчанию — Flibusta на booktracker.org): при сохранении начинаются верификация и докачка недостающего"},
 	{Key: "GOSOPDS_TORRENT_TORRENT", Default: "", Type: "string", Desc: "Путь к .torrent-файлу внутри контейнера (альтернатива магниту)"},
 	{Key: "GOSOPDS_TORRENT_PRUNE", Default: "true", Type: "bool", Desc: "Удалять из библиотеки файлы, пропавшие из торрента"},
 	{Key: "GOSOPDS_TORRENT_DIR", Default: "", Type: "string", Desc: "Каталог дельта-загрузки (пусто — <DataDir>/torrent-staging)"},
-	{Key: "GOSOPDS_RUTRACKER_ENABLE", Default: "false", Type: "bool", Desc: "Фоновый опрос темы rutracker в процессе serve"},
-	{Key: "GOSOPDS_RUTRACKER_URL", Default: "", Type: "string", Desc: "URL темы rutracker (или номер темы, например 5462398)"},
-	{Key: "GOSOPDS_RUTRACKER_USERNAME", Default: "", Type: "string", Desc: "Логин rutracker: бэкенд сам входит и получает куку bb_data"},
-	{Key: "GOSOPDS_RUTRACKER_PASSWORD", Default: "", Type: "string", Secret: true, Desc: "Пароль rutracker"},
-	{Key: "GOSOPDS_RUTRACKER_COOKIE", Default: "", Type: "string", Secret: true, Desc: "Ручная кука bb_data (приоритет над логином/паролем)"},
-	{Key: "GOSOPDS_RUTRACKER_INTERVAL", Default: "300", Type: "int", Desc: "Интервал опроса темы, секунд (мин 60)"},
-	{Key: "GOSOPDS_RUTRACKER_AUTOAPPLY", Default: "true", Type: "bool", Desc: "Автоматически применять новый magnet в GOSOPDS_TORRENT_MAGNET (дельта-докачка)"},
-	{Key: "GOSOPDS_RUTRACKER_TORRENT", Default: "true", Type: "bool", Desc: "Скачивать .torrent из темы и использовать его (приоритет над magnet)"},
-	{Key: "GOSOPDS_RUTRACKER_NOTIFY", Default: "true", Type: "bool", Desc: "Отправлять уведомления в Telegram: повторный вход rutracker и обнаружение обновления раздачи"},
+	{Key: "GOSOPDS_BOOKTRACKER_ENABLE", Default: "true", Type: "bool", Desc: "Фоновое слежение за темой booktracker.org: при обновлении раздачи magnet меняется автоматически"},
+	{Key: "GOSOPDS_BOOKTRACKER_URL", Default: "https://booktracker.org/viewtopic.php?t=46979", Type: "string", Desc: "Ссылка на тему раздачи booktracker.org (можно указать только id темы)"},
+	{Key: "GOSOPDS_BOOKTRACKER_INTERVAL", Default: "604800", Type: "int", Desc: "Интервал проверки темы в секундах (минимум 60)"},
+	{Key: "GOSOPDS_BOOKTRACKER_AUTOAPPLY", Default: "true", Type: "bool", Desc: "Сразу применять новый magnet (дельта-докачка новой версии); при выключении — только уведомление об обновлении"},
+	{Key: "GOSOPDS_BOOKTRACKER_NOTIFY", Default: "true", Type: "bool", Desc: "Уведомлять в Telegram об обнаружении и применении обновлений раздачи"},
 }
 
 func settingDefByKey(key string) (settingDef, bool) {
@@ -137,7 +134,7 @@ func validateSettingValue(d settingDef, value string) (string, error) {
 		if (d.Key == "GOSOPDS_MAXITEMS" || d.Key == "GOSOPDS_SPLITITEMS") && n <= 0 {
 			return "", errBadValue
 		}
-		if d.Key == "GOSOPDS_RUTRACKER_INTERVAL" && n < 60 {
+		if d.Key == "GOSOPDS_BOOKTRACKER_INTERVAL" && n < 60 {
 			return "", errBadValue
 		}
 		if n < 0 {

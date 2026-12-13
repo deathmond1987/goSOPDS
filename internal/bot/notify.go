@@ -13,7 +13,7 @@ import (
 )
 
 // recordChat сохраняет чат, из которого пришло обновление, чтобы
-// фоновые уведомления (например, rutracker-поллер) знали адресатов.
+// фоновые уведомления знали адресатов.
 func recordChat(st *store.Store, chatID, userID int64) {
 	if chatID == 0 {
 		return

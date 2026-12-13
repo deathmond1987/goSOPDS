@@ -1,47 +1,50 @@
-package rutracker
+package booktracker
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
 
-	"gosopds/internal/config"
 	"gosopds/internal/store"
 	"gosopds/internal/torrent"
 )
 
 const (
-	defaultBase     = "https://rutracker.org"
-	defaultInterval = 300 * time.Second
+	defaultBase     = "https://booktracker.org"
+	defaultTopicURL = defaultBase + "/viewtopic.php?t=46979"
+	defaultInterval = 7 * 24 * time.Hour
 	minInterval     = 60 * time.Second
 	magnetKey       = "GOSOPDS_TORRENT_MAGNET"
-	torrentKey      = "GOSOPDS_TORRENT_TORRENT"
-	cookieName      = "bb_data"
+	userAgent       = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+	maxBodySize     = 8 << 20
 )
 
 type Settings struct {
-	Enabled     bool
-	URL         string
-	Username    string
-	Password    string
-	Cookie      string
-	Interval    time.Duration
-	AutoApply   bool
-	TorrentFile bool
-	Notify      bool
-	Proxy       string
+	Enabled   bool
+	URL       string
+	Interval  time.Duration
+	AutoApply bool
+	Notify    bool
+	Proxy     string
 }
 
 func LoadSettings(st *store.Store) Settings {
-	s := Settings{Interval: defaultInterval}
+	s := Settings{
+		Enabled:   true,
+		URL:       defaultTopicURL,
+		Interval:  defaultInterval,
+		AutoApply: true,
+		Notify:    true,
+	}
 	var interval string
 	_ = st.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("settings"))
@@ -53,19 +56,18 @@ func LoadSettings(st *store.Store) Settings {
 				}
 			}
 		}
-		get("GOSOPDS_RUTRACKER_URL", &s.URL)
-		get("GOSOPDS_RUTRACKER_USERNAME", &s.Username)
-		get("GOSOPDS_RUTRACKER_PASSWORD", &s.Password)
-		get("GOSOPDS_RUTRACKER_COOKIE", &s.Cookie)
+		get("GOSOPDS_BOOKTRACKER_URL", &s.URL)
 		get("GOSOPDS_PROXY", &s.Proxy)
-		getBool(b, "GOSOPDS_RUTRACKER_ENABLE", &s.Enabled, false)
-		getBool(b, "GOSOPDS_RUTRACKER_AUTOAPPLY", &s.AutoApply, true)
-		getBool(b, "GOSOPDS_RUTRACKER_TORRENT", &s.TorrentFile, true)
-		getBool(b, "GOSOPDS_RUTRACKER_NOTIFY", &s.Notify, true)
-		get("GOSOPDS_RUTRACKER_INTERVAL", &interval)
+		getBool(b, "GOSOPDS_BOOKTRACKER_ENABLE", &s.Enabled, true)
+		getBool(b, "GOSOPDS_BOOKTRACKER_AUTOAPPLY", &s.AutoApply, true)
+		getBool(b, "GOSOPDS_BOOKTRACKER_NOTIFY", &s.Notify, true)
+		get("GOSOPDS_BOOKTRACKER_INTERVAL", &interval)
 		return nil
 	})
 	s.URL = strings.TrimSpace(s.URL)
+	if v := strings.TrimSpace(os.Getenv("GOSOPDS_BOOKTRACKER_ENABLE")); v != "" {
+		s.Enabled = v == "true" || v == "1" || strings.EqualFold(v, "yes") || strings.EqualFold(v, "on")
+	}
 	if n, err := parseIntervalSeconds(interval); err == nil {
 		s.Interval = time.Duration(n) * time.Second
 	}
@@ -102,34 +104,28 @@ func getBool(b *bolt.Bucket, key string, dst *bool, def bool) {
 
 type Watcher struct {
 	st       *store.Store
-	cfg      config.Config
 	log      *slog.Logger
 	onApply  func(magnet string)
 	notifyFn func(text string)
 
 	mu          sync.Mutex
-	cookie      string
+	client      *http.Client
+	clientProxy string
 	lastCheck   time.Time
 	lastError   string
-	warning     string
 	detectedID  string
 	appliedHash string
 	appliedAt   string
-	torrentFile string
 	checks      int64
 	updates     int64
 }
 
-func NewWatcher(st *store.Store, cfg config.Config, log *slog.Logger) *Watcher {
+func NewWatcher(st *store.Store, log *slog.Logger) *Watcher {
 	if log == nil {
-		log = slog.New(slog.NewTextHandler(&nullWriter{}, nil))
+		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Watcher{st: st, cfg: cfg, log: log}
+	return &Watcher{st: st, log: log}
 }
-
-type nullWriter struct{}
-
-func (nullWriter) Write(p []byte) (int, error) { return len(p), nil }
 
 func (w *Watcher) SetOnApply(fn func(magnet string)) {
 	w.mu.Lock()
@@ -173,7 +169,7 @@ func (w *Watcher) Run(ctx context.Context) {
 				continue
 			}
 			if err := w.Check(ctx); err != nil {
-				w.log.Error("rutracker: check failed", "error", err)
+				w.log.Error("booktracker: check failed", "error", err)
 			}
 		}
 	}
@@ -185,32 +181,26 @@ type StatusDoc struct {
 	TopicID      string `json:"topic_id,omitempty"`
 	Interval     int    `json:"interval_seconds"`
 	AutoApply    bool   `json:"auto_apply"`
-	HasCookie    bool   `json:"has_cookie"`
-	HasCreds     bool   `json:"has_credentials"`
 	LastCheck    string `json:"last_check,omitempty"`
 	LastError    string `json:"last_error,omitempty"`
-	Warning      string `json:"warning,omitempty"`
 	Checks       int64  `json:"checks"`
 	Updates      int64  `json:"updates"`
 	DetectedHash string `json:"detected_hash,omitempty"`
 	AppliedHash  string `json:"applied_hash,omitempty"`
 	AppliedAt    string `json:"applied_at,omitempty"`
-	TorrentFile  string `json:"torrent_file,omitempty"`
 	CurrentHash  string `json:"current_hash,omitempty"`
 	MagnetSet    bool   `json:"magnet_set"`
-	LoginURL     string `json:"login_url"`
+	DefaultURL   string `json:"default_url"`
 }
 
 func (w *Watcher) Status() StatusDoc {
 	s := LoadSettings(w.st)
 	doc := StatusDoc{
-		Enabled:   s.Enabled,
-		URL:       s.URL,
-		Interval:  int(s.Interval.Seconds()),
-		AutoApply: s.AutoApply,
-		HasCookie: s.Cookie != "" || w.sessionCookie() != "",
-		HasCreds:  s.Username != "" && s.Password != "",
-		LoginURL:  defaultBase + "/forum/login.php",
+		Enabled:    s.Enabled,
+		URL:        s.URL,
+		Interval:   int(s.Interval.Seconds()),
+		AutoApply:  s.AutoApply,
+		DefaultURL: defaultTopicURL,
 	}
 	if id, err := parseTopicID(s.URL); err == nil {
 		doc.TopicID = id
@@ -218,11 +208,9 @@ func (w *Watcher) Status() StatusDoc {
 	w.mu.Lock()
 	doc.LastCheck = formatTime(w.lastCheck)
 	doc.LastError = w.lastError
-	doc.Warning = w.warning
 	doc.DetectedHash = w.detectedID
 	doc.AppliedHash = w.appliedHash
 	doc.AppliedAt = w.appliedAt
-	doc.TorrentFile = w.torrentFile
 	doc.Checks = w.checks
 	doc.Updates = w.updates
 	w.mu.Unlock()
@@ -242,12 +230,6 @@ func formatTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-func (w *Watcher) sessionCookie() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.cookie
-}
-
 func (w *Watcher) currentMagnet() (string, bool) {
 	var val string
 	_ = w.st.View(func(tx *bolt.Tx) error {
@@ -265,7 +247,7 @@ func (w *Watcher) currentMagnet() (string, bool) {
 func (w *Watcher) Check(ctx context.Context) error {
 	s := LoadSettings(w.st)
 	if s.URL == "" {
-		err := fmt.Errorf("rutracker: URL темы не задан (GOSOPDS_RUTRACKER_URL)")
+		err := fmt.Errorf("booktracker: URL темы не задан (GOSOPDS_BOOKTRACKER_URL)")
 		w.recordFail(err)
 		return err
 	}
@@ -274,14 +256,10 @@ func (w *Watcher) Check(ctx context.Context) error {
 		w.recordFail(err)
 		return err
 	}
-	topicURL, err := topicURLFor(s.URL, topicID)
-	if err != nil {
-		w.recordFail(err)
-		return err
-	}
+	topicURL := topicURLFor(s.URL, topicID)
 
 	w.checks++
-	body, err := w.fetchTopic(ctx, s, topicURL, topicID)
+	body, err := w.fetchTopic(ctx, topicURL, s.Proxy)
 	if err != nil {
 		w.recordFail(err)
 		return err
@@ -289,7 +267,7 @@ func (w *Watcher) Check(ctx context.Context) error {
 
 	found := ExtractMagnets(body)
 	if len(found) == 0 {
-		err := fmt.Errorf("rutracker: в теме не найдено magnet-ссылок")
+		err := fmt.Errorf("booktracker: в теме не найдено magnet-ссылок")
 		w.recordFail(err)
 		return err
 	}
@@ -302,97 +280,90 @@ func (w *Watcher) Check(ctx context.Context) error {
 	}
 	pick := PickLatest(found, current)
 	if pick == nil {
-		w.recordOK("")
+		w.recordOK()
 		return nil
 	}
 
-	w.log.Info("rutracker: обновление раздачи обнаружено",
+	w.log.Info("booktracker: обновление раздачи обнаружено",
 		"topic", topicID, "infohash", pick.Hash)
 	w.mu.Lock()
 	w.detectedID = pick.Hash
 	w.mu.Unlock()
 
 	if !s.AutoApply {
-		w.recordOK("")
-		w.notify(s, fmt.Sprintf("rutracker: тема t=%s — найдено обновление раздачи (infohash %s), автоприменение выключено", topicID, pick.Hash))
-		return fmt.Errorf("rutracker: обнаружен новый magnet (%s), автоприменение выключено", pick.Hash)
-	}
-
-	torrentPath := ""
-	warn := ""
-	if s.TorrentFile {
-		if links := ExtractTorrentLinks(body, topicURL); len(links) > 0 {
-			data, ferr := w.fetchFile(ctx, s, links[0])
-			switch {
-			case ferr != nil:
-				warn = fmt.Sprintf(".torrent скачать не удалось (%v) — применён magnet", ferr)
-			case !validBencode(data):
-				warn = ".torrent получен в повреждённом виде — применён magnet"
-			default:
-				torrentPath, ferr = w.saveTorrentFile(topicID, pick.Hash, data)
-				if ferr != nil {
-					warn = fmt.Sprintf(".torrent не сохранён (%v) — применён magnet", ferr)
-					torrentPath = ""
-				}
-			}
-		}
+		w.recordOK()
+		w.notify(s, fmt.Sprintf("booktracker: тема t=%s — обнаружено обновление раздачи (infohash %s), автоприменение выключено", topicID, pick.Hash))
+		return fmt.Errorf("booktracker: обнаружен новый magnet (%s), автоприменение выключено", pick.Hash)
 	}
 
 	if err := w.saveSetting(magnetKey, pick.Magnet); err != nil {
 		w.recordFail(err)
 		return err
 	}
-	if torrentPath != "" {
-		if serr := w.saveSetting(torrentKey, torrentPath); serr != nil {
-			warn = fmt.Sprintf(".torrent сохранён (%s), но путь не записан в настройки (%v)", torrentPath, serr)
-		}
-	}
 	w.mu.Lock()
 	w.appliedHash = pick.Hash
 	w.appliedAt = store.NowRFC3339()
-	w.torrentFile = torrentPath
 	w.updates++
 	onApply := w.onApply
 	w.mu.Unlock()
-	w.log.Info("rutracker: magnet применён, запуск дельта-синхронизации",
-		"infohash", pick.Hash, "torrent_file", torrentPath)
-	if torrentPath != "" {
-		w.notify(s, fmt.Sprintf("rutracker: тема t=%s — обновление раздачи применено: infohash %s, скачан .torrent %s, начата дельта-докачка", topicID, pick.Hash, torrentPath))
-	} else if warn != "" {
-		w.notify(s, fmt.Sprintf("rutracker: тема t=%s — обновление раздачи применено (infohash %s), но %s", topicID, pick.Hash, warn))
-	} else {
-		w.notify(s, fmt.Sprintf("rutracker: тема t=%s — обновление раздачи применено: infohash %s, начата дельта-докачка", topicID, pick.Hash))
-	}
+	w.log.Info("booktracker: magnet применён, запуск дельта-синхронизации",
+		"infohash", pick.Hash)
+	w.notify(s, fmt.Sprintf("booktracker: тема t=%s — обновление раздачи применено: infohash %s, начата дельта-докачка", topicID, pick.Hash))
 	if onApply != nil {
 		onApply(pick.Magnet)
 	}
-	w.recordOK(warn)
+	w.recordOK()
 	return nil
 }
 
-func validBencode(data []byte) bool {
-	return len(data) > 50 && data[0] == 'd'
+func (w *Watcher) fetchTopic(ctx context.Context, topicURL, proxyRaw string) (string, error) {
+	client := w.httpClient(proxyRaw)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, topicURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	req.Header.Set("Accept-Language", "ru,en;q=0.9")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("booktracker: запрос темы: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("booktracker: тема %s вернула HTTP %d", topicURL, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodySize))
+	if err != nil {
+		return "", fmt.Errorf("booktracker: чтение тела ответа: %v", err)
+	}
+	return string(body), nil
 }
 
-func (w *Watcher) saveTorrentFile(topicID, hash string, data []byte) (string, error) {
-	dir := filepath.Join(w.cfg.DataDir, "rutracker")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
+func (w *Watcher) httpClient(proxyRaw string) *http.Client {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.client != nil && w.clientProxy == strings.TrimSpace(proxyRaw) {
+		return w.client
 	}
-	name := fmt.Sprintf("%s-%s.torrent", topicID, hash)
-	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		return "", err
+	tr := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          4,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: 5 * time.Second,
 	}
-	entries, err := os.ReadDir(dir)
-	if err == nil {
-		for _, e := range entries {
-			if e.Name() != name && strings.HasSuffix(e.Name(), ".torrent") {
-				_ = os.Remove(filepath.Join(dir, e.Name()))
-			}
+	if raw := strings.TrimSpace(proxyRaw); raw != "" {
+		u, err := parseProxyURL(raw)
+		if err != nil {
+			w.log.Warn("booktracker: некорректный прокси, подключаемся напрямую", "error", err)
+		} else {
+			applyProxy(tr, u)
 		}
 	}
-	return path, nil
+	w.client = &http.Client{Transport: tr, Timeout: 60 * time.Second}
+	w.clientProxy = strings.TrimSpace(proxyRaw)
+	return w.client
 }
 
 func (w *Watcher) recordFail(err error) {
@@ -403,11 +374,10 @@ func (w *Watcher) recordFail(err error) {
 	w.mu.Unlock()
 }
 
-func (w *Watcher) recordOK(warn string) {
+func (w *Watcher) recordOK() {
 	w.mu.Lock()
 	w.lastCheck = time.Now()
 	w.lastError = ""
-	w.warning = warn
 	w.mu.Unlock()
 }
 

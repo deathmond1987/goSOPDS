@@ -6,6 +6,7 @@
   import Search from './pages/Search.svelte'
   import Catalog from './pages/Catalog.svelte'
   import Book from './pages/Book.svelte'
+  import Read from './pages/Read.svelte'
   import People from './pages/People.svelte'
   import Genres from './pages/Genres.svelte'
   import Select from './pages/Select.svelte'
@@ -15,6 +16,7 @@
 
   let { path, query } = $derived($route)
   let uid = $derived(path.match(/^\/book\/(\d+)$/)?.[1] ?? null)
+  let readUid = $derived(path.match(/^\/read\/(\d+)$/)?.[1] ?? null)
 </script>
 
 <header>
@@ -31,6 +33,8 @@
     <Catalog params={query} />
   {:else if uid}
     <Book uid={uid} />
+  {:else if readUid}
+    <Read uid={readUid} />
   {:else if path === '/authors'}
     <People kind="authors" params={query} />
   {:else if path === '/series'}

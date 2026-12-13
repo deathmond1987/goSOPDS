@@ -40,7 +40,7 @@ test('ссылки ведут на рабочие маршруты выдачи'
   for (const href of [
     '/opds/v2/download/',
     '/opds/v2/convert/',
-    '/opds/view_html/',
+    `/read/${uid}`,
   ]) {
     await expect(page.locator(`a[href^="${href}"]`).first()).toBeVisible()
   }

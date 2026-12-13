@@ -2,6 +2,7 @@
   import { api } from '../api.js'
   import { session } from '../auth.js'
   import Breadcrumbs from '../components/Breadcrumbs.svelte'
+  import Link from '../components/Link.svelte'
 
   let { uid } = $props()
 
@@ -79,7 +80,7 @@
           <a href={data.book.links.convert_mobi}>Конвертировать в MOBI</a>
         {/if}
         {#if data.book.links.viewhtml}
-          <a href={data.book.links.viewhtml} target="_blank">Полистать</a>
+          <Link href={`/read/${data.book.uid}`}>Полистать</Link>
         {/if}
         {#if $session.authenticated}
           <button onclick={toggleShelf}>{data.book.on_shelf ? 'Убрать с полки' : 'На полку'}</button>

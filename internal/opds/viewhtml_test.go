@@ -64,6 +64,41 @@ func TestViewHTMLFB2(t *testing.T) {
 			t.Errorf("missing %q", want)
 		}
 	}
+	if !strings.Contains(body, `<img class="cover" src="data:image`) {
+		t.Error("coverpage image missing")
+	}
+}
+
+func TestViewHTMLTOCAndCover(t *testing.T) {
+	fb2 := `<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.org/xml/fictionbook" xmlns:xlink="http://www.w3.org/1999/xlink">
+<description><title-info><book-title>Тест</book-title>
+<coverpage><image xlink:href="#cov"/></coverpage></title-info></description>
+<body>
+<section><title><p>Глава 1</p></title><p>Текст 1</p>
+<section><title><p>Подглава 1.1</p></title><p>Текст 1.1</p></section></section>
+<section><title><p>Глава 2</p></title><p>Текст 2</p></section>
+</body>
+<binary content-type="image/jpeg" id="cov">/9j/4AAQSkZJRg==</binary>
+</FictionBook>`
+	page, err := fb2ToHTML([]byte(fb2), "Тест")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(page)
+	for _, want := range []string{
+		`<img class="cover" src="data:image/jpeg;base64,/9j/4AAQSkZJRg=="`,
+		`<nav class="toc" id="toc">`,
+		`<a href="#sec1">Глава 1</a>`,
+		`<a href="#sec2">Подглава 1.1</a>`,
+		`<a href="#sec3">Глава 2</a>`,
+		`<section id="sec1">`,
+		`onclick="chFont(1)"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
 }
 
 func TestViewHTMLWindows1251(t *testing.T) {

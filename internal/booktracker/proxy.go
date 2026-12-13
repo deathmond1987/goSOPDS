@@ -1,4 +1,4 @@
-package rutracker
+package booktracker
 
 import (
 	"fmt"
@@ -48,6 +48,9 @@ func proxyDefaultPort(scheme string) string {
 }
 
 func applyProxy(transport *http.Transport, u *url.URL) {
+	if u == nil {
+		return
+	}
 	if u.Scheme != "socks5" && u.Scheme != "socks5h" {
 		transport.Proxy = http.ProxyURL(u)
 		return

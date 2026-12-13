@@ -27,7 +27,7 @@
     try {
       const d = await api.adminTelegramTest()
       if (d.ok) {
-        result = d.username ? `Соединение OK: @${d.username}` : 'Соединение OK'
+        result = d.username ? `Соединение OK: @${d.username}` : d.message || 'Соединение OK'
       } else {
         result = `Ошибка: ${d.error}`
       }
