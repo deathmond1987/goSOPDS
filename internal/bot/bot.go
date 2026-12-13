@@ -458,7 +458,7 @@ func (b *Bot) handleCallback(ctx context.Context, api *apiClient, bs botSettings
 	case strings.HasPrefix(data, "book_"):
 		b.downloadBook(ctx, api, bs, chatID, strings.TrimPrefix(data, "book_"))
 	case strings.HasPrefix(data, "page_"), strings.HasPrefix(data, "search_page_"):
-		b.pageCallback(api, bs, cq)
+		b.pageCallback(ctx, api, bs, cq)
 	case strings.HasPrefix(data, "show_series_"):
 		seriesName := b.fm.seriesNameByHash(strings.TrimPrefix(data, "show_series_"))
 		if seriesName == "" {
@@ -470,14 +470,14 @@ func (b *Bot) handleCallback(ctx context.Context, api *apiClient, bs botSettings
 	case strings.HasPrefix(data, "show_author_series_"):
 		b.showAuthorSeries(ctx, api, bs, chatID, strings.TrimPrefix(data, "show_author_series_"))
 	case strings.HasPrefix(data, "series_page_"):
-		b.seriesPageCallback(api, bs, cq)
+		b.seriesPageCallback(ctx, api, bs, cq)
 	default:
 		log.Printf("gosopds: telebot unknown callback data: %q", data)
 		_ = api.answerCallbackQuery(cq.ID, "❌ Неизвестный тип запроса.")
 	}
 }
 
-func (b *Bot) pageCallback(api *apiClient, bs botSettings, cq *tgCallbackQuery) {
+func (b *Bot) pageCallback(ctx context.Context, api *apiClient, bs botSettings, cq *tgCallbackQuery) {
 	data := cq.Data
 	parts := strings.Split(data, "_")
 	var page int
@@ -512,10 +512,10 @@ func (b *Bot) pageCallback(api *apiClient, bs botSettings, cq *tgCallbackQuery) 
 		page = n
 		query = strings.Join(parts[2:], "_")
 	}
-	b.performSearch(context.Background(), api, bs, cq.Message.Chat.ID, cq.From.ID, query, page)
+	b.performSearch(ctx, api, bs, cq.Message.Chat.ID, cq.From.ID, query, page)
 }
 
-func (b *Bot) seriesPageCallback(api *apiClient, bs botSettings, cq *tgCallbackQuery) {
+func (b *Bot) seriesPageCallback(ctx context.Context, api *apiClient, bs botSettings, cq *tgCallbackQuery) {
 	data := cq.Data
 	parts := strings.Split(data, "_")
 	if len(parts) < 4 {
@@ -534,7 +534,7 @@ func (b *Bot) seriesPageCallback(api *apiClient, bs botSettings, cq *tgCallbackQ
 		_ = api.answerCallbackQuery(cq.ID, "❌ Серия не найдена.")
 		return
 	}
-	b.showSeriesBooks(context.Background(), api, bs, cq.Message.Chat.ID, seriesName, page)
+	b.showSeriesBooks(ctx, api, bs, cq.Message.Chat.ID, seriesName, page)
 }
 
 func (b *Bot) showSeriesBooks(ctx context.Context, api *apiClient, bs botSettings, chatID int64, seriesName string, page int) {

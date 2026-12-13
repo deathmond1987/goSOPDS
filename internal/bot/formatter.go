@@ -15,6 +15,7 @@ const (
 	maxMessageLength    = 4000
 	lineAnnotationLimit = 200
 	defaultSeriesPage   = 10
+	hashCacheLimit      = 512
 )
 
 var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
@@ -88,13 +89,27 @@ func (f *formatter) clearCache() {
 	f.queryHashCache = map[string]string{}
 }
 
+func (f *formatter) putQueryHash(hash, query string) {
+	if len(f.queryHashCache) >= hashCacheLimit {
+		f.queryHashCache = map[string]string{}
+	}
+	f.queryHashCache[hash] = query
+}
+
+func (f *formatter) putSeriesHash(hash, name string) {
+	if len(f.seriesHashCache) >= hashCacheLimit {
+		f.seriesHashCache = map[string]string{}
+	}
+	f.seriesHashCache[hash] = name
+}
+
 func (f *formatter) seriesNameByHash(hash string) string {
 	return f.seriesHashCache[hash]
 }
 
 func (f *formatter) seriesHash(name string) string {
 	hash := shortHash(name)
-	f.seriesHashCache[hash] = name
+	f.putSeriesHash(hash, name)
 	return hash
 }
 
@@ -520,7 +535,7 @@ func (f *formatter) formatSeriesBooks(seriesBooks []bookInfo, seriesName string,
 
 func shortHash(s string) string {
 	sum := md5.Sum([]byte(s))
-	return hex.EncodeToString(sum[:])[:8]
+	return hex.EncodeToString(sum[:])[:16]
 }
 
 func (f *formatter) createBookButton(book bookInfo, number int) inlineButton {
@@ -552,7 +567,7 @@ func (f *formatter) createInlineKeyboard(results []searchResultItem, page int, q
 	if len(allBooks) > booksPerPage {
 		var row []inlineButton
 		hash := shortHash(query)
-		f.queryHashCache[hash] = query
+		f.putQueryHash(hash, query)
 		if page > 0 {
 			row = append(row, inlineButton{Text: "⬅️ Назад", CallbackData: fmt.Sprintf("search_page_%d_%s", page-1, hash)})
 		}
@@ -580,7 +595,7 @@ func (f *formatter) createSeriesBooksKeyboard(seriesBooks []bookInfo, seriesName
 	if len(sorted) > booksPerPage {
 		var row []inlineButton
 		hash := shortHash(seriesName)
-		f.seriesHashCache[hash] = seriesName
+		f.putSeriesHash(hash, seriesName)
 		if page > 0 {
 			row = append(row, inlineButton{Text: "⬅️ Назад", CallbackData: fmt.Sprintf("series_page_%d_%s", page-1, hash)})
 		}
