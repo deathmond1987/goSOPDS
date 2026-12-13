@@ -45,7 +45,6 @@ type Config struct {
 	TelebotMaxAnnotationChars int
 	TorrentMagnet             string
 	TorrentTorrentPath        string
-	TorrentPrune              bool
 	TorrentDir                string
 }
 
@@ -139,7 +138,6 @@ func Load() Config {
 		TelebotMaxAnnotationChars: maxAnnot,
 		TorrentMagnet:             envOr("GOSOPDS_TORRENT_MAGNET", ""),
 		TorrentTorrentPath:        envOr("GOSOPDS_TORRENT_TORRENT", ""),
-		TorrentPrune:              envBool("GOSOPDS_TORRENT_PRUNE", true),
 		TorrentDir:                envOr("GOSOPDS_TORRENT_DIR", ""),
 	}
 }

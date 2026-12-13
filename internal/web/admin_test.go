@@ -13,6 +13,7 @@ import (
 
 	"gosopds/internal/auth"
 	"gosopds/internal/config"
+	"gosopds/internal/settings"
 	"gosopds/internal/store"
 )
 
@@ -115,8 +116,8 @@ func TestAdminSettingsListPutReset(t *testing.T) {
 	_, srv := seedStore(t)
 	var resp settingsResp
 	decode(t, doGetAdmin(t, srv, "/api/admin/settings"), &resp)
-	if len(resp.Items) != len(settingRegistry) {
-		t.Fatalf("items = %d, want %d", len(resp.Items), len(settingRegistry))
+	if len(resp.Items) != len(settings.Registry) {
+		t.Fatalf("items = %d, want %d", len(resp.Items), len(settings.Registry))
 	}
 	it := findSetting(t, resp, "GOSOPDS_TITLE")
 	if it.Value != "HomeLib" || it.Modified || it.Restart || it.Type != "string" {
@@ -515,7 +516,7 @@ func TestScanShedSettingsRegistryAndOverrides(t *testing.T) {
 		"GOSOPDS_SCAN_SHED_MIN", "GOSOPDS_SCAN_SHED_HOUR", "GOSOPDS_SCAN_SHED_DAY",
 		"GOSOPDS_SCAN_SHED_DOW", "GOSOPDS_SCAN_START_DIRECTLY",
 	} {
-		d, ok := settingDefByKey(k)
+		d, ok := settings.DefByKey(k)
 		if !ok || !d.Restart {
 			t.Fatalf("key %s: found=%v restart=%v", k, ok, d.Restart)
 		}
@@ -573,8 +574,8 @@ func TestValidateSettingValueMinimums(t *testing.T) {
 		{"GOSOPDS_SCAN_WORKERS", "4", true},
 	}
 	for _, c := range cases {
-		d := settingDef{Key: c.key, Type: "int"}
-		_, err := validateSettingValue(d, c.val)
+		d := settings.Def{Key: c.key, Type: "int"}
+		_, err := settings.Validate(d, c.val)
 		if c.ok && err != nil {
 			t.Fatalf("%s=%s: unexpected error %v", c.key, c.val, err)
 		}

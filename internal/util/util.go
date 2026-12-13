@@ -11,6 +11,7 @@ import (
 
 	"gosopds/internal/auth"
 	"gosopds/internal/config"
+	"gosopds/internal/settings"
 	"gosopds/internal/store"
 )
 
@@ -97,6 +98,14 @@ func clear(st *store.Store) error {
 }
 
 func setconf(st *store.Store, key, value string) error {
+	d, ok := settings.DefByKey(key)
+	if !ok {
+		return fmt.Errorf("unknown setting key %q", key)
+	}
+	value, err := settings.Validate(d, value)
+	if err != nil {
+		return fmt.Errorf("invalid value for %s (%s)", key, d.Type)
+	}
 	return st.Update(func(tx *bolt.Tx) error {
 		raw, err := json.Marshal(store.Setting{Value: value, UpdateTime: time.Now().UTC().Format(time.RFC3339)})
 		if err != nil {
