@@ -199,7 +199,9 @@ func (s *Server) adminBookUpdate(w http.ResponseWriter, r *http.Request, uid uin
 		}
 		if req.Annotation != nil {
 			b.Annotation = *req.Annotation
-			b.Annotated = strings.TrimSpace(*req.Annotation) != ""
+			if strings.TrimSpace(*req.Annotation) != "" {
+				b.Annotated = true
+			}
 		}
 		if req.Docdate != nil {
 			b.Docdate = strings.TrimSpace(*req.Docdate)

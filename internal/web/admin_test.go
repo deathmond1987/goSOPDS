@@ -644,3 +644,26 @@ func TestAdminBooksPagination(t *testing.T) {
 		t.Fatalf("b: total=%d", resp.Total)
 	}
 }
+
+func TestAdminAnnotationClearSticky(t *testing.T) {
+	_, srv := seedStore(t)
+	var resp bookResponse
+	decode(t, doGet(t, srv, "/api/book/7"), &resp)
+	if resp.Book.Annotation == "" {
+		t.Fatal("lazy extraction did not fill annotation")
+	}
+	if w := doReqAdmin(t, srv, http.MethodPut, "/api/admin/book/7", map[string]any{"annotation": ""}); w.Code != http.StatusOK {
+		t.Fatalf("clear code = %d: %s", w.Code, w.Body.String())
+	}
+	decode(t, doGet(t, srv, "/api/book/7"), &resp)
+	if resp.Book.Annotation != "" {
+		t.Fatalf("cleared annotation restored: %q", resp.Book.Annotation)
+	}
+	if w := doReqAdmin(t, srv, http.MethodPut, "/api/admin/book/7", map[string]any{"annotation": "Новая"}); w.Code != http.StatusOK {
+		t.Fatalf("set code = %d: %s", w.Code, w.Body.String())
+	}
+	decode(t, doGet(t, srv, "/api/book/7"), &resp)
+	if resp.Book.Annotation != "Новая" {
+		t.Fatalf("admin annotation = %q", resp.Book.Annotation)
+	}
+}
