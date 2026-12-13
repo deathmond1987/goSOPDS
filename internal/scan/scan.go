@@ -754,11 +754,17 @@ func (s *Scanner) applyBatch(tx *bolt.Tx, b batch, scanID int64, stats *Stats) e
 				continue
 			}
 			book.Seen = scanID
-			if book.Avail != 2 {
+			availChanged := book.Avail != 2
+			if availChanged {
 				book.Avail = 2
 			}
 			if err := store.PutBook(tx, book); err != nil {
 				return err
+			}
+			if availChanged {
+				if err := search.UpdateBookIndex(tx, book); err != nil {
+					return err
+				}
 			}
 			stats.BooksUnchanged.Add(1)
 		}
@@ -838,11 +844,17 @@ func (s *Scanner) applyItem(tx *bolt.Tx, entryRel string, item importItem, scanI
 	if uid, ok := s.st.LookupUID(tx, identity); ok {
 		if book, found := store.GetBook(tx, uid); found {
 			book.Seen = scanID
-			if book.Avail != 2 {
+			availChanged := book.Avail != 2
+			if availChanged {
 				book.Avail = 2
 			}
 			if err := store.PutBook(tx, book); err != nil {
 				return err
+			}
+			if availChanged {
+				if err := search.UpdateBookIndex(tx, book); err != nil {
+					return err
+				}
 			}
 			stats.BooksUnchanged.Add(1)
 		}
@@ -1010,6 +1022,9 @@ func (s *Scanner) finalize(scanID int64, stats *Stats) error {
 			if b.Seen != scanID && b.Avail != 0 {
 				b.Avail = 0
 				if err := store.PutBook(tx, b); err != nil {
+					return err
+				}
+				if err := search.UpdateBookIndex(tx, b); err != nil {
 					return err
 				}
 				stats.BooksDeleted.Add(1)

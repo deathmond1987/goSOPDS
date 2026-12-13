@@ -293,11 +293,17 @@ func (s *Scanner) applyFallbackBook(tx *bolt.Tx, catalog string, catType int, fb
 	if uid, ok := s.st.LookupUID(tx, identity); ok {
 		if book, found := store.GetBook(tx, uid); found {
 			book.Seen = scanID
-			if book.Avail != 2 {
+			availChanged := book.Avail != 2
+			if availChanged {
 				book.Avail = 2
 			}
 			if err := store.PutBook(tx, book); err != nil {
 				return err
+			}
+			if availChanged {
+				if err := search.UpdateBookIndex(tx, book); err != nil {
+					return err
+				}
 			}
 			stats.BooksUnchanged.Add(1)
 		}

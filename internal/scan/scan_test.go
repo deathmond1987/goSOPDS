@@ -16,6 +16,7 @@ import (
 
 	"gosopds/internal/config"
 	"gosopds/internal/inpx"
+	"gosopds/internal/search"
 	"gosopds/internal/store"
 )
 
@@ -437,5 +438,214 @@ func TestScanLogicalDelete(t *testing.T) {
 	}
 	if v := counterValue(t, st, "allbooks"); v != 2 {
 		t.Fatalf("allbooks = %d, want 2 after restore", v)
+	}
+}
+
+func reindexSearch(t *testing.T, st *store.Store) {
+	t.Helper()
+	err := st.Update(func(tx *bolt.Tx) error {
+		_, err := search.Reindex(tx)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func searchTitles(t *testing.T, st *store.Store, kind search.Kind, terms string) []store.Book {
+	t.Helper()
+	var books []store.Book
+	err := st.View(func(tx *bolt.Tx) error {
+		var err error
+		books, _, _, err = search.SearchBooksPage(tx, kind, terms, 1, 60)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return books
+}
+
+func authorTitles(t *testing.T, st *store.Store, name string) []store.Book {
+	t.Helper()
+	var books []store.Book
+	err := st.View(func(tx *bolt.Tx) error {
+		var err error
+		books, _, _, err = search.SearchAuthorPage(tx, name, 1, 60)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return books
+}
+
+func genreTitles(t *testing.T, st *store.Store, genre string) []store.Book {
+	t.Helper()
+	var books []store.Book
+	err := st.View(func(tx *bolt.Tx) error {
+		var err error
+		books, _, _, err = search.SearchGenrePage(tx, genre, 1, 60)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return books
+}
+
+func minimalFB2() []byte {
+	return []byte(`<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.org/xmls/fictionbook/2.1">
+<description>
+<title-info>
+<book-title>Тестовая книга</book-title>
+<author><first-name>Тест</first-name><last-name>Тестович</last-name></author>
+<lang>ru</lang>
+<genre>test</genre>
+</title-info>
+</description>
+<body/>
+</FictionBook>`)
+}
+
+func TestScanDeleteHidesFromSearch(t *testing.T) {
+	s, st, lib := newTestScanner(t)
+	inpxPath := filepath.Join(lib, "Books", "lib.inpx")
+	makeInpx(t, inpxPath, "", map[string]string{"list.inp": sampleInp()})
+	if _, err := s.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reindexSearch(t, st)
+
+	if n := len(searchTitles(t, st, search.KindContains, "СКАЗКА")); n != 1 {
+		t.Fatalf("skazka hits before delete = %d, want 1", n)
+	}
+	if n := len(authorTitles(t, st, "Pushkin A")); n != 1 {
+		t.Fatalf("author hits before delete = %d, want 1", n)
+	}
+	if n := len(genreTitles(t, st, "fantasy")); n != 2 {
+		t.Fatalf("genre hits before delete = %d, want 2", n)
+	}
+	if n := len(searchTitles(t, st, search.KindContains, "")); n != 2 {
+		t.Fatalf("all-books hits before delete = %d, want 2", n)
+	}
+
+	if err := os.Remove(inpxPath); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := s.Scan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.BooksDeleted.Load() != 2 {
+		t.Fatalf("BooksDeleted = %d, want 2", stats.BooksDeleted.Load())
+	}
+	for _, b := range allBooks(t, st) {
+		if b.Avail != 0 {
+			t.Fatalf("book %s avail = %d after delete, want 0", b.Filename, b.Avail)
+		}
+	}
+	if n := len(searchTitles(t, st, search.KindContains, "СКАЗКА")); n != 0 {
+		t.Fatalf("deleted book still in contains search: %d hits", n)
+	}
+	if n := len(authorTitles(t, st, "Pushkin A")); n != 0 {
+		t.Fatalf("deleted book still in author page: %d hits", n)
+	}
+	if n := len(genreTitles(t, st, "fantasy")); n != 0 {
+		t.Fatalf("deleted books still in genre page: %d hits", n)
+	}
+	if n := len(searchTitles(t, st, search.KindContains, "")); n != 0 {
+		t.Fatalf("deleted books still on all-books page: %d hits", n)
+	}
+}
+
+func TestScanReviveReturnsToSearch(t *testing.T) {
+	s, st, lib := newTestScanner(t)
+	inpxPath := filepath.Join(lib, "Books", "lib.inpx")
+	makeInpx(t, inpxPath, "", map[string]string{"list.inp": sampleInp()})
+	if _, err := s.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reindexSearch(t, st)
+
+	if err := os.Remove(inpxPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(searchTitles(t, st, search.KindContains, "СКАЗКА")); n != 0 {
+		t.Fatalf("deleted book still in search: %d hits", n)
+	}
+
+	revived := strings.Replace(sampleInp(), "  Русская сказка  ", "  Русская сказка том первый  ", 1)
+	makeInpx(t, inpxPath, "", map[string]string{"list.inp": revived})
+	stats, err := s.Scan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.BooksUnchanged.Load() != 2 || stats.BooksDeleted.Load() != 0 {
+		t.Fatalf("unchanged/deleted = %d/%d, want 2/0", stats.BooksUnchanged.Load(), stats.BooksDeleted.Load())
+	}
+	for _, b := range allBooks(t, st) {
+		if b.Avail != 2 {
+			t.Fatalf("book %s avail = %d after revive, want 2", b.Filename, b.Avail)
+		}
+	}
+	if n := len(searchTitles(t, st, search.KindContains, "СКАЗКА")); n != 1 {
+		t.Fatalf("revived book missing from contains search: %d hits", n)
+	}
+	if n := len(searchTitles(t, st, search.KindContains, "")); n != 2 {
+		t.Fatalf("revived books missing from all-books page: %d hits", n)
+	}
+	if n := len(authorTitles(t, st, "Lewis C")); n != 1 {
+		t.Fatalf("revived book missing from author page: %d hits", n)
+	}
+}
+
+func TestScanFallbackReviveKeepsSearch(t *testing.T) {
+	s, st, lib := newTestScanner(t)
+	bookPath := filepath.Join(lib, "Books", "fallback.fb2")
+	if err := os.MkdirAll(filepath.Dir(bookPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bookPath, minimalFB2(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := s.Scan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.BooksAdded.Load() != 1 {
+		t.Fatalf("BooksAdded = %d, want 1", stats.BooksAdded.Load())
+	}
+	reindexSearch(t, st)
+	if n := len(searchTitles(t, st, search.KindContains, "ТЕСТОВАЯ")); n != 1 {
+		t.Fatalf("hits before delete = %d, want 1", n)
+	}
+
+	if err := os.Remove(bookPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(searchTitles(t, st, search.KindContains, "ТЕСТОВАЯ")); n != 0 {
+		t.Fatalf("deleted book still in search: %d hits", n)
+	}
+
+	if err := os.WriteFile(bookPath, minimalFB2(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = s.Scan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.BooksUnchanged.Load() != 1 || stats.BooksDeleted.Load() != 0 {
+		t.Fatalf("unchanged/deleted = %d/%d, want 1/0", stats.BooksUnchanged.Load(), stats.BooksDeleted.Load())
+	}
+	if n := len(searchTitles(t, st, search.KindContains, "ТЕСТОВАЯ")); n != 1 {
+		t.Fatalf("revived book missing from search: %d hits", n)
 	}
 }
