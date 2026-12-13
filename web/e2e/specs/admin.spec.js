@@ -173,3 +173,25 @@ test('вкладка пользователи: создание и удален�
   await row.getByRole('button', { name: 'Удалить' }).click()
   await expect(row).toHaveCount(0)
 })
+
+test('правка книги: карточка попадает в поле зрения', async ({ page }) => {
+  await login(page)
+  await page.setViewportSize({ width: 1280, height: 420 })
+  await page.goto('/admin?tab=books')
+  const rows = page.locator('table.grid tbody tr')
+  await expect(rows.first()).toBeVisible()
+  const last = rows.last()
+  await last.scrollIntoViewIfNeeded()
+  await last.getByRole('button', { name: 'Правка' }).click()
+  const card = page.locator('.editcard')
+  await expect(card).toBeVisible()
+  await expect
+    .poll(
+      async () => {
+        const box = await card.boundingBox()
+        return box !== null && box.y > -2 && box.y < 80
+      },
+      { timeout: 5000 }
+    )
+    .toBe(true)
+})

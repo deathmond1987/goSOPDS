@@ -9,7 +9,9 @@
   let error = $state('')
   let msg = $state('')
   let busy = $state(false)
+  let editBusy = $state(false)
   let edit = $state(null)
+  let editCardEl = $state(null)
   let token = 0
   let controller = null
   let searchTimer = null
@@ -72,6 +74,9 @@
   }
 
   async function openEdit(b) {
+    if (editBusy || (edit && edit.uid === b.uid)) return
+    editBusy = true
+    msg = ''
     try {
       const d = await api.adminBook(b.uid)
       edit = {
@@ -81,9 +86,11 @@
         docdate: d.book.docdate || '',
         avail: d.book.avail,
       }
-      msg = ''
+      requestAnimationFrame(() => editCardEl?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
     } catch (e) {
       msg = 'Ошибка: ' + e.message
+    } finally {
+      editBusy = false
     }
   }
 
@@ -147,7 +154,7 @@
   <div class="card">Загрузка...</div>
 {:else}
   {#if edit}
-    <div class="card editcard">
+    <div class="card editcard" bind:this={editCardEl}>
       <h3>Правка книги #{edit.uid}</h3>
       <label>Заголовок
         <input type="text" size="60" bind:value={edit.title} disabled={busy} />
