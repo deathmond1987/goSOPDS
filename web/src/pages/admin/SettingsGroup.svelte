@@ -42,6 +42,7 @@
 {#if msg}
   <p class="muted">{msg}</p>
 {/if}
+<div class="twrap">
 <table class="grid">
   <thead>
     <tr>
@@ -82,14 +83,13 @@
               {/if}
               <input
                 type="password"
-                size="40"
                 bind:value={it.value}
                 placeholder={it.modified ? 'введите новый, чтобы заменить' : 'не задан'}
                 disabled={busy}
               />
             </div>
           {:else}
-            <input type="text" size="40" bind:value={it.value} disabled={busy} />
+            <input type="text" bind:value={it.value} disabled={busy} />
           {/if}
         </td>
         <td class="muted">{it.default || '—'}{#if it.modified} <span class="badge">изменено</span>{/if}</td>
@@ -99,10 +99,16 @@
         </td>
       </tr>
     {/each}
-  </tbody>
+    </tbody>
 </table>
+</div>
 
 <style>
+  .twrap { overflow-x: auto; }
+  table.grid td { overflow-wrap: anywhere; }
+  table.grid input[type='text'],
+  table.grid input[type='password'],
+  table.grid select { width: 100%; min-width: 0; }
   input[type='number'] { width: 6rem; }
   .small { font-size: 0.8rem; }
   button.ghost { background: transparent; color: inherit; }

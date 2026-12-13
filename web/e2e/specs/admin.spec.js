@@ -283,3 +283,12 @@ test('прокси: значение отображается открыто (н
   await row.getByRole('button', { name: 'Сброс' }).click()
   await expect(page.getByText('Сброшен default: GOSOPDS_PROXY')).toBeVisible()
 })
+
+test('настройки: таблица не вызывает горизонтальное переполнение на узком окне', async ({ page }) => {
+  await login(page)
+  await page.setViewportSize({ width: 900, height: 900 })
+  await page.goto('/admin?tab=telebot')
+  await page.locator('table.grid').waitFor()
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+  expect(overflow).toBeLessThanOrEqual(0)
+})
