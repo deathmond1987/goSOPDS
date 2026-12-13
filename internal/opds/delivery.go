@@ -3,6 +3,7 @@ package opds
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -30,6 +31,10 @@ var nozipFormats = map[string]bool{"epub": true, "mobi": true}
 const maxConcurrentConverts = 2
 
 var convertTimeout = 5 * time.Minute
+
+var maxExtractEntrySize int64 = 512 << 20
+
+var errEntryTooLarge = errors.New("zip entry too large")
 
 var translitMap = map[rune]string{
 	'а': "a", 'б': "b", 'в': "v", 'г': "g", 'д': "d", 'е': "e", 'ё': "e",
@@ -121,11 +126,12 @@ type deliverySettings struct {
 
 func loadDeliverySettings(st *store.Store) deliverySettings {
 	ds := deliverySettings{titleAsFilename: true}
-	if v, ok := settingValue(st, "GOSOPDS_TITLE_AS_FILENAME"); ok && v != "" {
+	vals := settingValues(st, "GOSOPDS_TITLE_AS_FILENAME", "GOSOPDS_FB2TOEPUB", "GOSOPDS_FB2TOMOBI")
+	if v, ok := vals["GOSOPDS_TITLE_AS_FILENAME"]; ok && v != "" {
 		ds.titleAsFilename = !(v == "0" || strings.EqualFold(v, "false") || strings.EqualFold(v, "no") || strings.EqualFold(v, "off"))
 	}
-	ds.fb2toepub, _ = settingValue(st, "GOSOPDS_FB2TOEPUB")
-	ds.fb2tomobi, _ = settingValue(st, "GOSOPDS_FB2TOMOBI")
+	ds.fb2toepub = vals["GOSOPDS_FB2TOEPUB"]
+	ds.fb2tomobi = vals["GOSOPDS_FB2TOMOBI"]
 	return ds
 }
 
@@ -183,6 +189,9 @@ func extractZipEntry(archivePath, entryName, dir string) (string, error) {
 		if zf.Name != entryName {
 			continue
 		}
+		if zf.UncompressedSize64 > uint64(maxExtractEntrySize) {
+			return "", errEntryTooLarge
+		}
 		rc, err := zf.Open()
 		if err != nil {
 			return "", err
@@ -196,12 +205,16 @@ func extractZipEntry(archivePath, entryName, dir string) (string, error) {
 			rc.Close()
 			return "", err
 		}
-		_, cerr := io.Copy(tmp, rc)
+		n, cerr := io.Copy(tmp, io.LimitReader(rc, maxExtractEntrySize+1))
 		rc.Close()
 		tmp.Close()
 		if cerr != nil {
 			os.Remove(tmp.Name())
 			return "", cerr
+		}
+		if n > maxExtractEntrySize {
+			os.Remove(tmp.Name())
+			return "", errEntryTooLarge
 		}
 		return tmp.Name(), nil
 	}

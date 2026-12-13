@@ -14,11 +14,10 @@ import (
 
 	"gosopds/internal/covers"
 	"gosopds/internal/store"
+	"gosopds/internal/version"
 
 	"gosopds/internal/config"
 )
-
-const appVersion = "0.2.1"
 
 type feedSettings struct {
 	title       string
@@ -32,7 +31,7 @@ type feedSettings struct {
 func defaultSettings() feedSettings {
 	return feedSettings{
 		title:       "HomeLib",
-		subtitle:    fmt.Sprintf("Домашняя библиотека Version %s.", appVersion),
+		subtitle:    fmt.Sprintf("Домашняя библиотека Version %s.", version.Value),
 		icon:        "/static/images/favicon.ico",
 		maxItems:    60,
 		splitItems:  300,
@@ -42,20 +41,22 @@ func defaultSettings() feedSettings {
 
 func loadSettings(st *store.Store) feedSettings {
 	s := defaultSettings()
+	vals := settingValues(st, "GOSOPDS_TITLE", "GOSOPDS_SUBTITLE", "GOSOPDS_ICON",
+		"GOSOPDS_MAXITEMS", "GOSOPDS_SPLITITEMS", "GOSOPDS_DOUBLES_HIDE")
 	str := func(key string, dst *string) {
-		if v, ok := settingValue(st, key); ok && v != "" {
+		if v, ok := vals[key]; ok && v != "" {
 			*dst = v
 		}
 	}
 	num := func(key string, dst *int) {
-		if v, ok := settingValue(st, key); ok && v != "" {
+		if v, ok := vals[key]; ok && v != "" {
 			if n, err := strconv.Atoi(v); err == nil && n > 0 {
 				*dst = n
 			}
 		}
 	}
 	boolean := func(key string, dst *bool) {
-		if v, ok := settingValue(st, key); ok && v != "" {
+		if v, ok := vals[key]; ok && v != "" {
 			*dst = v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
 		}
 	}
@@ -68,28 +69,28 @@ func loadSettings(st *store.Store) feedSettings {
 	return s
 }
 
-func settingValue(st *store.Store, key string) (string, bool) {
-	var out string
-	found := false
+func settingValues(st *store.Store, keys ...string) map[string]string {
+	out := make(map[string]string, len(keys))
 	st.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("settings"))
 		if b == nil {
 			return nil
 		}
-		v := b.Get([]byte(key))
-		if v == nil {
-			return nil
+		for _, key := range keys {
+			v := b.Get([]byte(key))
+			if v == nil {
+				continue
+			}
+			var rec store.Setting
+			if json.Unmarshal(v, &rec) == nil {
+				out[key] = rec.Value
+			} else {
+				out[key] = string(v)
+			}
 		}
-		var rec store.Setting
-		if json.Unmarshal(v, &rec) == nil {
-			out = rec.Value
-		} else {
-			out = string(v)
-		}
-		found = true
 		return nil
 	})
-	return out, found
+	return out
 }
 
 type Server struct {

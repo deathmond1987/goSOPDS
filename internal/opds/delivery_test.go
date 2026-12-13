@@ -520,3 +520,37 @@ func TestThumbUnavailableBook(t *testing.T) {
 		t.Fatalf("feed thumb code = %d", w.Code)
 	}
 }
+
+func TestLoadDeliverySettingsAppliesAllKeys(t *testing.T) {
+	st, _ := seedDelivery(t)
+	ds := loadDeliverySettings(st)
+	if !ds.titleAsFilename || ds.fb2toepub != "" || ds.fb2tomobi != "" {
+		t.Fatalf("defaults: %+v", ds)
+	}
+	setSetting(t, st, "GOSOPDS_TITLE_AS_FILENAME", "off")
+	setSetting(t, st, "GOSOPDS_FB2TOEPUB", "/usr/bin/fb2c")
+	setSetting(t, st, "GOSOPDS_FB2TOMOBI", "/usr/bin/fb2m")
+	ds = loadDeliverySettings(st)
+	if ds.titleAsFilename || ds.fb2toepub != "/usr/bin/fb2c" || ds.fb2tomobi != "/usr/bin/fb2m" {
+		t.Fatalf("overrides: %+v", ds)
+	}
+}
+
+func TestDownloadZipEntrySizeLimit(t *testing.T) {
+	_, srv := seedDelivery(t)
+	old := maxExtractEntrySize
+	t.Cleanup(func() { maxExtractEntrySize = old })
+
+	maxExtractEntrySize = 8
+	if w := doGet(t, srv, "/opds/v2/download/2/0/"); w.Code != http.StatusNotFound {
+		t.Fatalf("oversized entry code = %d", w.Code)
+	}
+	maxExtractEntrySize = int64(len(zipFb2Content)) + 1
+	w := doGet(t, srv, "/opds/v2/download/2/0/")
+	if w.Code != http.StatusOK {
+		t.Fatalf("code = %d body = %q", w.Code, w.Body.String())
+	}
+	if w.Body.String() != zipFb2Content {
+		t.Fatalf("body = %q", w.Body.String())
+	}
+}

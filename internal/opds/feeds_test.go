@@ -16,6 +16,7 @@ import (
 	"gosopds/internal/covers"
 	"gosopds/internal/search"
 	"gosopds/internal/store"
+	"gosopds/internal/version"
 )
 
 type genLink struct {
@@ -1030,5 +1031,45 @@ func TestGenresSectionsSkipDeletedOnly(t *testing.T) {
 		if e.Title == "Мусор" {
 			t.Fatalf("deleted-only genre section must not appear: %+v", e)
 		}
+	}
+}
+
+func TestLoadSettingsAppliesAllKeys(t *testing.T) {
+	st, _ := seedStore(t)
+	setSetting(t, st, "GOSOPDS_TITLE", "My Library")
+	setSetting(t, st, "GOSOPDS_SUBTITLE", "My Subtitle")
+	setSetting(t, st, "GOSOPDS_ICON", "/static/custom.ico")
+	setSetting(t, st, "GOSOPDS_MAXITEMS", "7")
+	setSetting(t, st, "GOSOPDS_SPLITITEMS", "11")
+	setSetting(t, st, "GOSOPDS_DOUBLES_HIDE", "false")
+	s := loadSettings(st)
+	if s.title != "My Library" || s.subtitle != "My Subtitle" || s.icon != "/static/custom.ico" {
+		t.Fatalf("strings: %+v", s)
+	}
+	if s.maxItems != 7 || s.splitItems != 11 || s.doublesHide {
+		t.Fatalf("numbers: %+v", s)
+	}
+
+	setSetting(t, st, "GOSOPDS_MAXITEMS", "0")
+	setSetting(t, st, "GOSOPDS_SPLITITEMS", "-5")
+	setSetting(t, st, "GOSOPDS_DOUBLES_HIDE", "true")
+	s2 := loadSettings(st)
+	def := defaultSettings()
+	if s2.maxItems != def.maxItems || s2.splitItems != def.splitItems || !s2.doublesHide {
+		t.Fatalf("defaults not kept for invalid values: %+v", s2)
+	}
+	if s2.title != "My Library" || s2.subtitle != "My Subtitle" {
+		t.Fatalf("valid values lost: %+v", s2)
+	}
+}
+
+func TestFeedVersionFromVersionPackage(t *testing.T) {
+	if !strings.Contains(defaultSettings().subtitle, version.Value) {
+		t.Fatalf("subtitle %q does not use version package value %q", defaultSettings().subtitle, version.Value)
+	}
+	st, _ := seedStore(t)
+	setSetting(t, st, "GOSOPDS_SUBTITLE", "")
+	if !strings.Contains(loadSettings(st).subtitle, version.Value) {
+		t.Fatal("empty GOSOPDS_SUBTITLE must fall back to version-derived default")
 	}
 }
