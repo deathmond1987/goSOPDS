@@ -946,3 +946,39 @@ func TestPeoplePaginationKeepsCounts(t *testing.T) {
 		t.Fatalf("page clamp: %+v", ar)
 	}
 }
+
+func TestBookItemHidesServerPaths(t *testing.T) {
+	_, srv := seedStore(t)
+	assertNoPaths := func(t *testing.T, item map[string]any, where string) {
+		t.Helper()
+		for _, k := range []string{"path", "catalog"} {
+			if _, ok := item[k]; ok {
+				t.Fatalf("%s: field %q leaked: %+v", where, k, item)
+			}
+		}
+		if _, ok := item["filename"]; !ok {
+			t.Fatalf("%s: filename missing: %+v", where, item)
+		}
+	}
+	var list map[string]any
+	decode(t, doGet(t, srv, "/api/books?limit=5"), &list)
+	items, _ := list["items"].([]any)
+	if len(items) == 0 {
+		t.Fatal("no items in /api/books")
+	}
+	assertNoPaths(t, items[0].(map[string]any), "/api/books")
+	var book map[string]any
+	decode(t, doGet(t, srv, "/api/book/1"), &book)
+	b, _ := book["book"].(map[string]any)
+	if b == nil {
+		t.Fatal("no book in /api/book/1")
+	}
+	assertNoPaths(t, b, "/api/book/1")
+	var cat map[string]any
+	decode(t, doGet(t, srv, "/api/catalog?cat=Lib"), &cat)
+	cbooks, _ := cat["books"].([]any)
+	if len(cbooks) == 0 {
+		t.Fatal("no books in /api/catalog?cat=Lib")
+	}
+	assertNoPaths(t, cbooks[0].(map[string]any), "/api/catalog")
+}

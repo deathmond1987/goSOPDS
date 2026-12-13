@@ -41,8 +41,8 @@ type bookItem struct {
 	Filesize   int64       `json:"filesize"`
 	Ext        string      `json:"ext"`
 	Filename   string      `json:"filename"`
-	Path       string      `json:"path"`
-	Catalog    string      `json:"catalog"`
+	Path       string      `json:"-"`
+	Catalog    string      `json:"-"`
 	Annotation string      `json:"annotation"`
 	Cover      bool        `json:"cover"`
 	Doubles    int         `json:"doubles,omitempty"`
