@@ -20,6 +20,29 @@
   let animating = false
   let loadToken = 0
 
+  const READER_SCOPE = 'r-scope'
+  const ROOT_SEL = new Set(['body', 'html', ':root'])
+  const ROOT_DROP = /^(max-width|min-width|width|height|margin|padding|background)/
+
+  function scopeCss(text) {
+    return text.replace(/([^{}]+)\{([^{}]*)\}/g, (m, rawSel, decls) => {
+      const sels = rawSel
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+      if (!sels.length) return m
+      const root = sels.every((s) => ROOT_SEL.has(s))
+      const scoped = [...new Set(sels.map((s) => (root ? `.${READER_SCOPE}` : `.${READER_SCOPE} ${s}`)))].join(', ')
+      const kept = root
+        ? decls
+            .split(';')
+            .filter((d) => d.trim() && !ROOT_DROP.test(d.split(':')[0].trim()))
+            .join(';')
+        : decls
+      return `${scoped}{${kept}}`
+    })
+  }
+
   function posKey() {
     return `readpos:${uid}`
   }
@@ -55,7 +78,7 @@
       document.getElementById('fb2view-style')?.remove()
       const style = document.createElement('style')
       style.id = 'fb2view-style'
-      style.textContent = doc.querySelector('style')?.textContent || ''
+      style.textContent = scopeCss(doc.querySelector('style')?.textContent || '')
       document.head.appendChild(style)
       const holder = document.createElement('div')
       for (const node of doc.body.children) {
@@ -271,6 +294,7 @@
     window.addEventListener('resize', onR)
     window.addEventListener('keydown', onKeydown)
     return () => {
+      loadToken++
       clearTimeout(resizeTimer)
       window.removeEventListener('resize', onR)
       window.removeEventListener('keydown', onKeydown)
@@ -279,16 +303,16 @@
   })
 
   $effect(() => {
-    if (state === 'ready') {
-      requestAnimationFrame(() => {
-        if (mountEl) {
-          mountEl.style.fontSize = fontPx + 'px'
-          buildPages()
-          const saved = clampPage(Number(localStorage.getItem(posKey())) || 0)
-          showPage(saved, false)
-        }
-      })
-    }
+    if (state !== 'ready') return
+    const raf = requestAnimationFrame(() => {
+      if (mountEl) {
+        mountEl.style.fontSize = fontPx + 'px'
+        buildPages()
+        const saved = clampPage(Number(localStorage.getItem(posKey())) || 0)
+        showPage(saved, false)
+      }
+    })
+    return () => cancelAnimationFrame(raf)
   })
 </script>
 
@@ -318,7 +342,7 @@
       </p>
     </div>
   {:else}
-    <div class="viewportbind" bind:this={mountEl} onwheel={onWheel}></div>
+    <div class="viewportbind r-scope" bind:this={mountEl} onwheel={onWheel}></div>
     <div class="progress">
       <div class="pfill" style="width: {pages.length ? ((page + 1) / pages.length) * 100 : 0}%"></div>
     </div>
