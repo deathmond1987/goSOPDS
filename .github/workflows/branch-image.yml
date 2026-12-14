@@ -1,0 +1,171 @@
+name: Branch image
+
+on:
+  push:
+    branches: [feature/**, fix/**, hotfix/**]
+  workflow_dispatch:
+    inputs:
+      push_image:
+        description: Писать образ в GHCR (иначе — сборка без публикации)
+        type: boolean
+        default: true
+      platforms:
+        description: Платформы сборки
+        type: choice
+        default: both
+        options: [both, amd64, arm64]
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/deathmond1987/gosopds
+
+concurrency:
+  group: branch-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build SPA
+        run: |
+          npm ci --prefix web
+          npm run build --prefix web
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: gofmt
+        run: |
+          out=$(gofmt -l ./cmd ./internal ./tools)
+          if [ -n "$out" ]; then
+            echo "gofmt required for:"
+            echo "$out"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test ./...
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Compute tags and version
+        id: meta
+        env:
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.ref_name }}
+          IN_PUSH_IMAGE: ${{ inputs.push_image }}
+          IN_PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -eu
+          short=${GITHUB_SHA::7}
+
+          slug=$(printf '%s' "$BRANCH" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_.-' '-')
+          slug=$(printf '%s' "$slug" | sed -E 's/-{2,}/-/g; s/^-+//; s/-+$//')
+          [ -n "$slug" ] || slug=branch
+
+          version=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          if [ -z "$version" ]; then
+            version=$(sed -nE 's/^[[:space:]]*Value[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' internal/version/version.go)
+          fi
+          [ -n "$version" ] || version=dev
+          version="${version#v}-dev.${short}"
+
+          case "${EVENT}-${IN_PLATFORMS:-}" in
+            workflow_dispatch-arm64) platforms=linux/arm64 ;;
+            workflow_dispatch-amd64) platforms=linux/amd64 ;;
+            workflow_dispatch-*)     platforms=linux/amd64,linux/arm64 ;;
+            *)                       platforms=linux/amd64 ;;
+          esac
+
+          push=true
+          if [ "$EVENT" = "workflow_dispatch" ] && [ "${IN_PUSH_IMAGE:-true}" = "false" ]; then
+            push=false
+          fi
+
+          {
+            echo "slug=$slug"
+            echo "version=$version"
+            echo "platforms=$platforms"
+            echo "push=$push"
+            echo "moving=$IMAGE:dev-$slug"
+            echo "pinned=$IMAGE:dev-$slug-$short"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+        if: contains(steps.meta.outputs.platforms, 'linux/arm64')
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        if: steps.meta.outputs.push == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ steps.meta.outputs.platforms }}
+          push: ${{ steps.meta.outputs.push == 'true' }}
+          tags: |
+            ${{ steps.meta.outputs.moving }}
+            ${{ steps.meta.outputs.pinned }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha,scope=branch-image
+          cache-to: type=gha,mode=max,scope=branch-image
+
+      - name: Summary
+        env:
+          BRANCH: ${{ github.ref_name }}
+          BRANCH_SLUG: ${{ steps.meta.outputs.slug }}
+        run: |
+          {
+            echo "## Образ ветки \`$BRANCH\`"
+            echo ""
+            echo "- версия: \`${{ steps.meta.outputs.version }}\`"
+            echo "- платформы: \`${{ steps.meta.outputs.platforms }}\`"
+            echo "- публикация: ${{ steps.meta.outputs.push }}"
+            echo ""
+            if [ "${{ steps.meta.outputs.push }}" = "true" ]; then
+              echo "\`\`\`bash"
+              echo "docker pull ${{ steps.meta.outputs.pinned }}"
+              echo "docker run -d --name gosopds-$BRANCH_SLUG -p 18091:8080 \\"
+              echo "  -v gosopds-$BRANCH_SLUG-data:/data -v /path/to/library:/library:ro \\"
+              echo "  -e GOSOPDS_ADMIN_USER=admin -e GOSOPDS_ADMIN_PASS=change-me \\"
+              echo "  ${{ steps.meta.outputs.pinned }}"
+              echo "\`\`\`"
+            else
+              echo "Образ собран без публикации (push_image=false)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
