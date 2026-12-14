@@ -63,7 +63,7 @@ var Registry = []Def{
 	{Key: "GOSOPDS_TORRENT_TORRENT", Default: "", Type: "string", Desc: "Путь к .torrent-файлу внутри контейнера (альтернатива магниту)"},
 	{Key: "GOSOPDS_TORRENT_PRUNE", Default: "true", Type: "bool", Desc: "Удалять из библиотеки файлы, пропавшие из торрента"},
 	{Key: "GOSOPDS_TORRENT_SYNC_TIMEOUT", Default: "1800", Type: "int", Desc: "Таймаут одной синхронизации в секундах (0 — без таймаута)"},
-	{Key: "GOSOPDS_TORRENT_DIR", Default: "", Type: "string", Desc: "Каталог дельта-загрузки (пусто — <DataDir>/torrent-staging)"},
+	{Key: "GOSOPDS_TORRENT_DIR", Default: "", Type: "string", Desc: "Каталог дельта-загрузки (пусто — <RootLib>/incomplete)"},
 	{Key: "GOSOPDS_BOOKTRACKER_ENABLE", Default: "true", Type: "bool", Desc: "Фоновое слежение за темой booktracker.org: при обновлении раздачи magnet меняется автоматически"},
 	{Key: "GOSOPDS_BOOKTRACKER_URL", Default: "https://booktracker.org/viewtopic.php?t=46979", Type: "string", Desc: "Ссылка на тему раздачи booktracker.org (можно указать только id темы)"},
 	{Key: "GOSOPDS_BOOKTRACKER_INTERVAL", Default: "604800", Type: "int", Desc: "Интервал проверки темы в секундах (минимум 60)"},

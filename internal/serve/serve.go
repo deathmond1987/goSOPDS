@@ -177,9 +177,16 @@ func Run(ctx context.Context, args []string) error {
 
 	cv := covers.NewCache(st, cfg)
 
+	trEngine := torrent.NewEngine(st, cfg, log)
+	trEngine.RestampActiveState()
+
 	bg.start(func() { search.BackfillTitles(bg.ctx, st, log) })
 	var scanRunning atomic.Bool
 	runScan := func(source string) {
+		if trEngine.ScanDeferred(source) {
+			log.Info("scan deferred: torrent sync active", "source", source)
+			return
+		}
 		if !scanRunning.CompareAndSwap(false, true) {
 			log.Warn("scan skipped: already running", "source", source)
 			return
@@ -270,7 +277,6 @@ func Run(ctx context.Context, args []string) error {
 			log.Warn("gosopds: не удалось записать magnet по умолчанию", "error", err)
 		}
 	}
-	trEngine := torrent.NewEngine(st, cfg, log)
 	trEngine.SetScanCallback(runScan)
 	bg.start(func() { trEngine.Run(bg.ctx) })
 	webSrv.SetTorrentEngine(trEngine)

@@ -1,14 +1,24 @@
 package torrent
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/metainfo"
 )
 
 func makePattern(n int) []byte {
@@ -19,7 +29,7 @@ func makePattern(n int) []byte {
 	return b
 }
 
-func buildTestTorrent(t *testing.T, dir string, files []TorrentFile, contents map[string][]byte) (string, []byte) {
+func buildTestTorrent(t *testing.T, dir, announce string, files []TorrentFile, contents map[string][]byte) (string, []byte) {
 	t.Helper()
 	var concat []byte
 	var list []any
@@ -34,7 +44,7 @@ func buildTestTorrent(t *testing.T, dir string, files []TorrentFile, contents ma
 	pl := int64(16384)
 	blob := piecesBlob(concat, pl)
 	tb := bencode(map[string]any{
-		"announce": "",
+		"announce": announce,
 		"info": map[string]any{
 			"name":         "Pack",
 			"piece length": pl,
@@ -73,7 +83,7 @@ func TestAnacrolixFetchAllPresent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(lib, "b.fb2"), b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tpath, _ := buildTestTorrent(t, tmp, files, contents)
+	tpath, _ := buildTestTorrent(t, tmp, "", files, contents)
 
 	f := NewAnacrolixFetcher(discardLogger())
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -116,7 +126,7 @@ func TestAnacrolixFetchDeltaWaitsForPeers(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(lib, "a.fb2"), a, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tpath, _ := buildTestTorrent(t, tmp, files, contents)
+	tpath, _ := buildTestTorrent(t, tmp, "", files, contents)
 
 	f := NewAnacrolixFetcher(discardLogger())
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -124,5 +134,173 @@ func TestAnacrolixFetchDeltaWaitsForPeers(t *testing.T) {
 	m, err := f.Fetch(ctx, FetchRequest{TorrentPath: tpath, StagingDir: staging, LibraryRoot: lib})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v (meta changed=%v), want deadline exceeded", err, m)
+	}
+}
+
+func TestChangedOrderAndPieceRange(t *testing.T) {
+	files := []TorrentFile{
+		{Path: "Pack/a.fb2", Size: 5},
+		{Path: "Pack/b.fb2", Size: 10},
+		{Path: "Pack/empty.fb2", Size: 0},
+	}
+	layouts := buildLayouts(files, "Pack")
+	order := changedOrder(layouts, []string{"b.fb2", "missing.fb2", "a.fb2"})
+	if len(order) != 2 || order[0] != 0 || order[1] != 1 {
+		t.Fatalf("order = %v, want [0 1]", order)
+	}
+	if p0, p1 := pieceRangeFor(4, &layouts[0]); p0 != 0 || p1 != 2 {
+		t.Fatalf("range(a) = %d,%d; want 0,2", p0, p1)
+	}
+	if p0, p1 := pieceRangeFor(4, &layouts[1]); p0 != 1 || p1 != 4 {
+		t.Fatalf("range(b) = %d,%d; want 1,4", p0, p1)
+	}
+	if p0, p1 := pieceRangeFor(4, &layouts[2]); p0 != 0 || p1 != 0 {
+		t.Fatalf("range(empty) = %d,%d; want 0,0", p0, p1)
+	}
+	if p0, p1 := pieceRangeFor(0, &layouts[0]); p0 != 0 || p1 != 0 {
+		t.Fatalf("range(pieceLen=0) = %d,%d; want 0,0", p0, p1)
+	}
+}
+
+func TestFetcherSequentialDelta(t *testing.T) {
+	tmp := t.TempDir()
+	lib := filepath.Join(tmp, "lib")
+	staging := filepath.Join(tmp, "staging")
+	seedData := filepath.Join(tmp, "seed")
+	for _, d := range []string{lib, staging, seedData} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := makePattern(40000)
+	b := makePattern(10000)
+	files := []TorrentFile{
+		{Path: "Pack/a.fb2", Size: int64(len(a))},
+		{Path: "Pack/b.fb2", Size: int64(len(b))},
+	}
+	contents := map[string][]byte{"Pack/a.fb2": a, "Pack/b.fb2": b}
+	if err := os.WriteFile(filepath.Join(lib, "a.fb2"), a, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(seedData, "Pack"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"Pack/a.fb2", "Pack/b.fb2"} {
+		if err := os.WriteFile(filepath.Join(seedData, p), contents[p], 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var mu sync.Mutex
+	var peers []string
+	trackerLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/announce", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		list := append([]string(nil), peers...)
+		mu.Unlock()
+		var compact []byte
+		for _, p := range list {
+			host, portStr, err := net.SplitHostPort(p)
+			if err != nil {
+				continue
+			}
+			ip := net.ParseIP(host)
+			port, err := strconv.Atoi(portStr)
+			if err != nil || ip == nil || ip.To4() == nil {
+				continue
+			}
+			compact = append(compact, ip.To4()...)
+			compact = append(compact, byte(port>>8), byte(port&0xff))
+		}
+		_, _ = w.Write(bencode(map[string]any{
+			"interval": 30,
+			"peers":    string(compact),
+		}))
+	})
+	trackerSrv := &http.Server{Handler: mux}
+	go func() { _ = trackerSrv.Serve(trackerLn) }()
+	t.Cleanup(func() { _ = trackerSrv.Close() })
+	announce := "http://" + trackerLn.Addr().String() + "/announce"
+	tpath, _ := buildTestTorrent(t, tmp, announce, files, contents)
+
+	seedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedPort := seedLn.Addr().(*net.TCPAddr).Port
+	_ = seedLn.Close()
+	seedCfg := torrent.NewDefaultClientConfig()
+	seedCfg.DataDir = seedData
+	seedCfg.NoDHT = true
+	seedCfg.Seed = true
+	seedCfg.ListenHost = torrent.LoopbackListenHost
+	seedCfg.ListenPort = seedPort
+	seedClient, err := torrent.NewClient(seedCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { seedClient.Close() })
+	mi, err := metainfo.LoadFromFile(tpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := torrent.TorrentSpecFromMetaInfoErr(mi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedT, _, err := seedClient.AddTorrentSpec(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-seedT.GotInfo():
+	case <-time.After(15 * time.Second):
+		t.Fatal("seeder: metadata timeout")
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if seedT.Length() > 0 && seedT.BytesCompleted() >= seedT.Length() {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if seedT.BytesCompleted() < seedT.Length() {
+		t.Fatal("seeder: data not complete")
+	}
+	mu.Lock()
+	peers = append(peers, fmt.Sprintf("127.0.0.1:%d", seedPort))
+	mu.Unlock()
+
+	f := NewAnacrolixFetcher(discardLogger())
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	m, err := f.Fetch(ctx, FetchRequest{TorrentPath: tpath, StagingDir: staging, LibraryRoot: lib})
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if !m.Placed {
+		t.Fatal("Placed = false")
+	}
+	got, err := os.ReadFile(filepath.Join(lib, "b.fb2"))
+	if err != nil {
+		t.Fatalf("read b.fb2: %v", err)
+	}
+	if !bytes.Equal(got, b) {
+		t.Fatal("b.fb2 content mismatch")
+	}
+	var remain int
+	piecesDir := filepath.Join(staging, m.InfoHash, "pieces")
+	_ = filepath.WalkDir(piecesDir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			remain++
+		}
+		return nil
+	})
+	if remain != 0 {
+		t.Fatalf("pieces left in store after placement: %d", remain)
 	}
 }

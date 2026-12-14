@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -119,17 +121,73 @@ func (f anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torrent
 	if err := t.OpenStorage(ctx, nil); err != nil {
 		return nil, fmt.Errorf("torrent: open storage: %w", err)
 	}
-	t.DownloadAll()
+	tfs := t.Files()
+	layouts := buildLayouts(meta.Files, topDir(meta))
+	order := changedOrder(layouts, vr.Changed)
+	piecesDir := filepath.Join(req.StagingDir, meta.InfoHash, "pieces")
+	placeOne := func(oi int) error {
+		l := layouts[oi]
+		dst := filepath.Join(req.LibraryRoot, l.Rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		tmp := dst + ".torrent-tmp"
+		if err := assembleFile(piecesDir, layouts, req.LibraryRoot, meta, l, tmp); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+		return nil
+	}
+	needed := make(map[int]bool)
+	markNeeded := func(idxs []int) {
+		clear(needed)
+		for _, oi := range idxs {
+			p0, p1 := pieceRangeFor(meta.PieceLength, &layouts[oi])
+			for p := p0; p < p1; p++ {
+				needed[p] = true
+			}
+		}
+	}
+	for _, fl := range tfs {
+		fl.SetPriority(torrent.PiecePriorityNone)
+	}
+	markNeeded(order)
+	st.FreeUnneeded(needed)
+	if len(order) > 0 {
+		tfs[order[0]].SetPriority(torrent.PiecePriorityHigh)
+	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	done := 0
 	for {
-		completed := t.BytesCompleted()
-		total := t.Length()
-		if req.Progress != nil {
-			req.Progress(completed, total, len(t.KnownSwarm()))
+		for done < len(order) {
+			oi := order[done]
+			p0, p1 := pieceRangeFor(meta.PieceLength, &layouts[oi])
+			if !st.PiecesReady(p0, p1) {
+				break
+			}
+			tfs[oi].SetPriority(torrent.PiecePriorityNone)
+			if err := placeOne(oi); err != nil {
+				return nil, err
+			}
+			f.log.Info("torrent: placed file", "path", layouts[oi].Rel,
+				"progress", fmt.Sprintf("%d/%d", done+1, len(order)))
+			done++
+			markNeeded(order[done:])
+			st.FreeUnneeded(needed)
+			if done < len(order) {
+				tfs[order[done]].SetPriority(torrent.PiecePriorityHigh)
+			}
 		}
-		if total > 0 && completed >= total {
+		if done >= len(order) {
 			break
+		}
+		if req.Progress != nil {
+			req.Progress(t.BytesCompleted(), t.Length(), len(t.KnownSwarm()))
 		}
 		select {
 		case <-ctx.Done():
@@ -137,5 +195,28 @@ func (f anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torrent
 		case <-ticker.C:
 		}
 	}
+	meta.Placed = true
 	return meta, nil
+}
+
+func changedOrder(layouts []fileLayout, changed []string) []int {
+	set := make(map[string]bool, len(changed))
+	for _, rel := range changed {
+		set[rel] = true
+	}
+	var order []int
+	for i := range layouts {
+		l := &layouts[i]
+		if l.Length > 0 && set[l.Rel] {
+			order = append(order, i)
+		}
+	}
+	return order
+}
+
+func pieceRangeFor(pieceLen int64, l *fileLayout) (int, int) {
+	if pieceLen <= 0 || l.Length <= 0 {
+		return 0, 0
+	}
+	return int(l.Off / pieceLen), int((l.Off+l.Length-1)/pieceLen) + 1
 }

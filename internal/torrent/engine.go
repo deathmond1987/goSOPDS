@@ -41,6 +41,7 @@ type stateDoc struct {
 	Peers      int    `json:"peers"`
 	LastSync   string `json:"last_sync,omitempty"`
 	Error      string `json:"error,omitempty"`
+	UpdatedAt  int64  `json:"updated_at,omitempty"`
 }
 
 type Status struct {
@@ -101,6 +102,7 @@ const (
 	syncBackoffBase    = 30 * time.Second
 	syncBackoffCap     = 15 * time.Minute
 	progressWriteEvery = 5 * time.Second
+	scanDeferWindow    = 15 * time.Minute
 )
 
 type FetchRequest struct {
@@ -142,11 +144,45 @@ func (e *Engine) SetScanCallback(fn func(source string)) { e.scan = fn }
 
 func (e *Engine) SetFetcher(f Fetcher) { e.fetcher = f }
 
+func (e *Engine) ScanDeferred(source string) bool {
+	if source == "torrent_sync" {
+		return false
+	}
+	e.mu.Lock()
+	running := e.cancelFn != nil
+	e.mu.Unlock()
+	if running {
+		return true
+	}
+	st := e.loadState()
+	switch st.Status {
+	case StatusVerifying, StatusFetching, StatusPlacing:
+	default:
+		return false
+	}
+	if st.UpdatedAt == 0 {
+		return false
+	}
+	return time.Since(time.Unix(st.UpdatedAt, 0)) < scanDeferWindow
+}
+
+func (e *Engine) RestampActiveState() {
+	s := loadTorrentSettings(e.st)
+	if s.magnet == "" && s.torrentPath == "" {
+		return
+	}
+	st := e.loadState()
+	switch st.Status {
+	case StatusVerifying, StatusFetching, StatusPlacing:
+		e.saveState(st)
+	}
+}
+
 func (e *Engine) StagingDir(s torrentSettings) string {
 	if s.dir != "" {
 		return s.dir
 	}
-	return filepath.Join(e.cfg.DataDir, "torrent-staging")
+	return filepath.Join(e.cfg.RootLib, config.IncompleteDirName)
 }
 
 func (e *Engine) Run(ctx context.Context) {
@@ -365,9 +401,11 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 	if len(meta.Changed) > 0 {
 		e.saveState(stateDoc{Status: StatusPlacing, InfoHash: meta.InfoHash, Name: meta.Name,
 			Downloaded: meta.TotalSize, Total: meta.TotalSize})
-		if err := placeChanged(staging, meta, e.cfg.RootLib); err != nil {
-			e.saveState(stateDoc{Status: StatusError, InfoHash: meta.InfoHash, Name: meta.Name, Error: err.Error()})
-			return fmt.Errorf("torrent: place: %w", err)
+		if !meta.Placed {
+			if err := placeChanged(staging, meta, e.cfg.RootLib); err != nil {
+				e.saveState(stateDoc{Status: StatusError, InfoHash: meta.InfoHash, Name: meta.Name, Error: err.Error()})
+				return fmt.Errorf("torrent: place: %w", err)
+			}
 		}
 		if err := verifyPlaced(cctx, meta, e.cfg.RootLib, e.log); err != nil {
 			e.saveState(stateDoc{Status: StatusError, InfoHash: meta.InfoHash, Name: meta.Name, Error: err.Error()})
@@ -406,6 +444,7 @@ func (e *Engine) loadState() stateDoc {
 }
 
 func (e *Engine) saveState(doc stateDoc) {
+	doc.UpdatedAt = time.Now().Unix()
 	raw, _ := json.Marshal(doc)
 	_ = e.st.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte(bucketName))

@@ -123,6 +123,113 @@ func TestEngineSyncPlacesAndTracks(t *testing.T) {
 	}
 }
 
+func TestEngineSyncSkipsPlaceChangedWhenPlaced(t *testing.T) {
+	eng, st, _, _, stub := newTestEngine(t)
+	hash := strings.Repeat("c", 40)
+	stub.metas[hash] = &TorrentInfo{
+		InfoHash: hash, Name: "Pack", PieceLength: 8,
+		Files:     []TorrentFile{{Path: "sub/book.fb2", Size: 5}},
+		TotalSize: 5,
+		Changed:   []string{"ghost.fb2"},
+		Placed:    true,
+	}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	if err := eng.SyncNow(context.Background()); err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	if state := eng.loadState(); state.Status != StatusDone {
+		t.Fatalf("state = %+v", state)
+	}
+}
+
+func TestStagingDirDefaultAndOverride(t *testing.T) {
+	eng, st, rootLib, _, _ := newTestEngine(t)
+	want := filepath.Join(rootLib, config.IncompleteDirName)
+	if got := eng.StagingDir(loadTorrentSettings(st)); got != want {
+		t.Fatalf("StagingDir = %q, want %q", got, want)
+	}
+	custom := filepath.Join(rootLib, "custom-staging")
+	setSetting(t, st, "GOSOPDS_TORRENT_DIR", custom)
+	if got := eng.StagingDir(loadTorrentSettings(st)); got != custom {
+		t.Fatalf("override: StagingDir = %q, want %q", got, custom)
+	}
+}
+
+func writeStateRaw(t *testing.T, st *store.Store, doc stateDoc) {
+	t.Helper()
+	raw, _ := json.Marshal(doc)
+	err := st.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(bucketName)).Put([]byte("state"), raw)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEngineScanDeferred(t *testing.T) {
+	eng, st, _, _, _ := newTestEngine(t)
+	if eng.ScanDeferred("cron") {
+		t.Fatal("empty state should not defer")
+	}
+	for _, status := range []string{StatusIdle, StatusDone, StatusStopped, StatusError} {
+		writeStateRaw(t, st, stateDoc{Status: status, UpdatedAt: time.Now().Unix()})
+		if eng.ScanDeferred("cron") {
+			t.Fatalf("status %q should not defer", status)
+		}
+	}
+	for _, status := range []string{StatusVerifying, StatusFetching, StatusPlacing} {
+		writeStateRaw(t, st, stateDoc{Status: status, UpdatedAt: time.Now().Unix()})
+		if !eng.ScanDeferred("cron") {
+			t.Fatalf("fresh %q should defer", status)
+		}
+		if eng.ScanDeferred("torrent_sync") {
+			t.Fatal("torrent_sync should never defer")
+		}
+		writeStateRaw(t, st, stateDoc{Status: status, UpdatedAt: time.Now().Add(-2 * scanDeferWindow).Unix()})
+		if eng.ScanDeferred("cron") {
+			t.Fatalf("stale %q should not defer", status)
+		}
+		writeStateRaw(t, st, stateDoc{Status: status})
+		if eng.ScanDeferred("cron") {
+			t.Fatalf("%q without UpdatedAt should not defer", status)
+		}
+	}
+	eng.saveState(stateDoc{Status: StatusFetching})
+	if eng.loadState().UpdatedAt == 0 {
+		t.Fatal("saveState should stamp UpdatedAt")
+	}
+	eng.mu.Lock()
+	eng.cancelFn = func() {}
+	eng.mu.Unlock()
+	writeStateRaw(t, st, stateDoc{Status: StatusDone, UpdatedAt: time.Now().Unix()})
+	if !eng.ScanDeferred("cron") {
+		t.Fatal("running sync should defer even with done state")
+	}
+}
+
+func TestEngineRestampActiveState(t *testing.T) {
+	eng, st, _, _, _ := newTestEngine(t)
+	hash := strings.Repeat("b", 40)
+	stale := time.Now().Add(-2 * scanDeferWindow).Unix()
+	writeStateRaw(t, st, stateDoc{Status: StatusFetching, InfoHash: hash, UpdatedAt: stale})
+	eng.RestampActiveState()
+	if got := eng.loadState(); got.UpdatedAt != stale {
+		t.Fatal("should not restamp without torrent settings")
+	}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	eng.RestampActiveState()
+	got := eng.loadState()
+	if got.Status != StatusFetching || got.InfoHash != hash {
+		t.Fatalf("state changed: %+v", got)
+	}
+	if got.UpdatedAt <= stale {
+		t.Fatalf("UpdatedAt = %d, want > %d", got.UpdatedAt, stale)
+	}
+	if !eng.ScanDeferred("cron") {
+		t.Fatal("restamped active state should defer scans")
+	}
+}
+
 func TestEngineStripsTopDir(t *testing.T) {
 	eng, st, rootLib, _, stub := newTestEngine(t)
 	hash := strings.Repeat("7", 40)

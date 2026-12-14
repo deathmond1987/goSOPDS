@@ -41,6 +41,9 @@ func FindPendingInpx(st *store.Store, cfg config.Config) []PendingInpx {
 		}
 		for _, e := range entries {
 			name := e.Name()
+			if dir == cfg.RootLib && name == config.IncompleteDirName {
+				continue
+			}
 			if e.Type()&fs.ModeSymlink != 0 {
 				target, terr := os.Stat(filepath.Join(dir, name))
 				if terr != nil {

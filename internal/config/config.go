@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+const IncompleteDirName = "incomplete"
+
 type Config struct {
 	DataDir                   string
 	ListenAddr                string

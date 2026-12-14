@@ -53,6 +53,45 @@ func (s *libStorage) SetHave(have []bool) {
 	s.mu.Unlock()
 }
 
+func (s *libStorage) PiecesReady(p0, p1 int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for p := p0; p < p1; p++ {
+		if s.inStore[p] {
+			continue
+		}
+		if p < 0 || p >= len(s.have) || !s.have[p] {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *libStorage) FreeUnneeded(needed map[int]bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	freed := 0
+	for idx := range s.inStore {
+		if needed[idx] {
+			continue
+		}
+		if fh, ok := s.handles[idx]; ok {
+			fh.Close()
+			delete(s.handles, idx)
+		}
+		if err := os.Remove(storeFilePath(s.piecesDir, idx)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.log.Warn("torrent: free piece failed", "piece", idx, "error", err)
+			continue
+		}
+		delete(s.inStore, idx)
+		freed++
+	}
+	if freed > 0 {
+		s.log.Info("torrent: freed unneeded pieces", "count", freed)
+	}
+	return freed
+}
+
 func (s *libStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, infoHash metainfo.Hash) (storage.TorrentImpl, error) {
 	if len(info.Pieces) == 0 {
 		return storage.TorrentImpl{}, errors.New("torrent storage: only v1 torrents are supported")

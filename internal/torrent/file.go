@@ -22,6 +22,7 @@ type TorrentInfo struct {
 	TotalSize   int64
 	Files       []TorrentFile
 	Changed     []string
+	Placed      bool
 }
 
 func ParseTorrent(data []byte) (*TorrentInfo, error) {

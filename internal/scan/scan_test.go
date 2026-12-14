@@ -200,6 +200,44 @@ func TestScanImport(t *testing.T) {
 	}
 }
 
+func TestScanSkipsIncompleteDir(t *testing.T) {
+	s, st, lib := newTestScanner(t)
+	if err := os.WriteFile(filepath.Join(lib, "real.fb2"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inc := filepath.Join(lib, config.IncompleteDirName)
+	if err := os.MkdirAll(filepath.Join(inc, "pieces", "000"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inc, "pieces", "000", "5"), []byte("piece"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inc, "book.fb2"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	makeInpx(t, filepath.Join(inc, "list.inpx"), "", map[string]string{"list.inp": sampleInp()})
+
+	stats, err := s.Scan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.FilesTotal.Load() != 1 {
+		t.Fatalf("FilesTotal = %d, want 1 (incomplete skipped)", stats.FilesTotal.Load())
+	}
+	if stats.BooksAdded.Load() != 0 {
+		t.Fatalf("BooksAdded = %d, want 0 (inpx inside incomplete must not import)", stats.BooksAdded.Load())
+	}
+	if stats.BadFiles.Load() != 1 {
+		t.Fatalf("BadFiles = %d, want 1 (only real.fb2 parsed)", stats.BadFiles.Load())
+	}
+	if _, ok := catalogNode(t, st, config.IncompleteDirName); ok {
+		t.Fatal("catalog node for incomplete must not exist")
+	}
+	if pending := FindPendingInpx(st, s.cfg); len(pending) != 0 {
+		t.Fatalf("FindPendingInpx = %+v, want empty", pending)
+	}
+}
+
 func findBook(t *testing.T, st *store.Store, filename string) (store.Book, bool) {
 	t.Helper()
 	for _, b := range allBooks(t, st) {

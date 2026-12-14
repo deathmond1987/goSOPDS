@@ -332,6 +332,9 @@ func (s *Scanner) countCandidates(ctx context.Context) int64 {
 		var exts []string
 		for _, e := range entries {
 			name := e.Name()
+			if dir == s.cfg.RootLib && name == config.IncompleteDirName {
+				continue
+			}
 			if e.Type()&fs.ModeSymlink != 0 {
 				target, terr := os.Stat(filepath.Join(dir, name))
 				if terr != nil {
@@ -400,6 +403,9 @@ func (s *Scanner) walkAll(ctx context.Context, root string, tasks chan<- task, b
 		var inpxFiles []os.DirEntry
 		var files []os.DirEntry
 		for _, e := range entries {
+			if dir == root && e.Name() == config.IncompleteDirName {
+				continue
+			}
 			if e.Type()&fs.ModeSymlink != 0 {
 				target, terr := os.Stat(filepath.Join(dir, e.Name()))
 				if terr != nil {
