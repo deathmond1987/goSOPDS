@@ -1,0 +1,35 @@
+goSOPDS — OPDS-каталог библиотеки электронных книг.
+Copyright (c) 2026 deathmond1987
+
+Ниже перечислены компоненты с отдельными лицензиями. Условия каждой лицензии
+действуют для соответствующих файлов и каталогов.
+
+------------------------------------------------------------------------------
+
+third_party/fb2cng — fb2cng, конвертер FB2 в EPUB 2/3, KEPUB, KFX, PDF, TXT/MD.
+Upstream: https://github.com/rupor-github/fb2cng
+Лицензия: GNU GPL v3 — полный текст в third_party/fb2cng/LICENSE
+
+Vendored-копия изменена по отношению к upstream: оставлены только целевые
+форматы EPUB 2, EPUB 3 и KFX; удалены форматы AZW3/AZW8, Kobo, PDF и TXT/MD
+вместе с пакетами convert/{azw3,pdf,textout,kobo}, секциями конфигурации
+azw3/pdf/markdown и связанным с ними кодом. Изменён также файл
+common/enums_code.go (перечень OutputFmt) и fb2/parse.go (разбор тега
+<binaries>). Полный текст изменённого кода — в этом же каталоге.
+
+goSOPDS подключает fb2cng как Go-модуль (replace fbc => ./third_party/fb2cng
+в go.mod) и вшивает его в свой бинарник, поэтому распространяемый бинарник
+является производным произведением fb2cng и распространяется на условиях
+GNU GPL v3.
+
+Внутри vendored-копии fb2cng сохранены его собственные лицензии:
+
+  - third_party/fb2cng/content/text/hyphen_LICENSE —
+    Copyright (c) 2010 Jim Dovey, BSD-подобная;
+  - third_party/fb2cng/jpegquality/LICENSE —
+    Copyright (c) 2016 Liut, MIT.
+
+------------------------------------------------------------------------------
+
+Прочие зависимости (модули из go.mod/go.sum) подчиняются собственным
+лицензиям своих авторов; этот файл их не перечисляет.
