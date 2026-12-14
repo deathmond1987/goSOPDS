@@ -77,12 +77,9 @@ GOSOPDS_SCAN_WATCH=false
 GOSOPDS_SCAN_WORKERS=2
 GOSOPDS_TORRENT_MAGNET=
 GOSOPDS_BOOKTRACKER_ENABLE=false
-GOSOPDS_FB2TOEPUB=/usr/local/bin/fb2toepub.sh
-GOSOPDS_FB2TOMOBI=/usr/local/bin/fb2tomobi.sh
 export GOSOPDS_DATA_DIR GOSOPDS_ROOT_LIB GOSOPDS_LISTEN_ADDR GOSOPDS_AUTH GOSOPDS_ADMIN_USER \
 	GOSOPDS_ADMIN_PASS GOSOPDS_SCAN_START_DIRECTLY GOSOPDS_SCAN_WATCH GOSOPDS_SCAN_WORKERS \
-	GOSOPDS_TORRENT_MAGNET GOSOPDS_BOOKTRACKER_ENABLE \
-	GOSOPDS_FB2TOEPUB GOSOPDS_FB2TOMOBI
+	GOSOPDS_TORRENT_MAGNET GOSOPDS_BOOKTRACKER_ENABLE
 
 start_serve() {
 	gosopds serve >"$DATA/serve.log" 2>&1 &
@@ -135,8 +132,6 @@ check "healthz after prewarm" "200" "$h"
 printf '== session ==\n'
 rm -f "$JAR"
 check "login" "200" "$(code -c "$JAR" -X POST -H 'Content-Type: application/json' -d "{\"username\":\"$E2E_USER\",\"password\":\"$E2E_PASS\"}" "$BASE/api/login")"
-check "converter configured" "200" "$(code -b "$JAR" -X PUT -H 'Content-Type: application/json' -d '{"key":"GOSOPDS_FB2TOEPUB","value":"/usr/local/bin/fb2toepub.sh"}' "$BASE/api/admin/settings")"
-check "converter configured mobi" "200" "$(code -b "$JAR" -X PUT -H 'Content-Type: application/json' -d '{"key":"GOSOPDS_FB2TOMOBI","value":"/usr/local/bin/fb2tomobi.sh"}' "$BASE/api/admin/settings")"
 
 printf '== web api ==\n'
 check "GET /api/books" "200" "$(code "$BASE/api/books?limit=5")"
@@ -223,7 +218,7 @@ check "api book card meta" "1" "$(jq '[.book | select(.title != "" and (.authors
 check "api book card genre" "classic" "$(jq -r '.book.genres[0].slug' "$DATA/api-book.json")"
 check "api book card series" "Творения" "$(jq -r '.book.series[0].ser' "$DATA/api-book.json")"
 check "api book card download link" "1" "$(jq '[.book.links.download0 | select(startswith("/opds/v2/download/"))] | length' "$DATA/api-book.json")"
-check "api book card convert links" "1" "$(jq '[.book.links | select(.convert_epub != null and .convert_mobi != null)] | length' "$DATA/api-book.json")"
+check "api book card convert links" "1" "$(jq '[.book.links | select(.convert_epub != null and .convert_epub3 != null and .convert_kfx != null)] | length' "$DATA/api-book.json")"
 check "api book card viewhtml link" "1" "$(jq '[.book.links.viewhtml | select(startswith("/opds/view_html/"))] | length' "$DATA/api-book.json")"
 ge "api book card crumbs" "$(jq '.breadcrumbs | length' "$DATA/api-book.json")" 1
 check "api book card annotation" "1" "$(jq '[.book | select(.annotation != "")] | length' "$DATA/api-book.json")"
@@ -232,7 +227,7 @@ ge "api info stat books" "$(jq -r '.stats.books' "$DATA/api-info.json")" "$WANT_
 ge "api info stat authors" "$(jq -r '.stats.authors' "$DATA/api-info.json")" 4
 ge "api info stat series" "$(jq -r '.stats.series' "$DATA/api-info.json")" 2
 ge "api info stat catalogs" "$(jq -r '.stats.catalogs' "$DATA/api-info.json")" 3
-check "api info converters" "true" "$(jq -r '.fb2toepub and .fb2tomobi' "$DATA/api-info.json")"
+check "api info nozip epub" "1" "$(jq '[.nozip[] | select(. == "epub")] | length' "$DATA/api-info.json")"
 check "api info version" "1" "$(jq -r '[.version | select(. != "")] | length' "$DATA/api-info.json")"
 ge "api info scripts" "$(jq '.scripts | length' "$DATA/api-info.json")" 1
 check "api info random book" "1" "$(jq '[.random_book | select(.uid > 0 and .title != "")] | length' "$DATA/api-info.json")"
@@ -266,9 +261,13 @@ check "opds download bad flag" "404" "$(code -u "$E2E_USER:$E2E_PASS" "$BASE/opd
 check "opds download unknown uid" "404" "$(code -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/download/99999999/0/")"
 check "opds convert epub" "200" "$(code -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/epub/")"
 check "opds convert epub type" "application/epub+zip" "$(ctype -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/epub/")"
-check "opds convert mobi" "200" "$(code -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/mobi/")"
+check "opds convert epub3" "200" "$(code -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/epub3/")"
+check "opds convert epub3 type" "application/epub+zip" "$(ctype -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/epub3/")"
+check "opds convert kfx" "200" "$(code -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/kfx/")"
+check "opds convert kfx type" "application/vnd.amazon.kfx" "$(ctype -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/kfx/")"
 check "opds convert non-fb2 404" "404" "$(code -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$EPUB_UID/epub/")"
 check "opds convert bad format 404" "404" "$(code -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/pdf/")"
+check "opds convert azw3 404" "404" "$(code -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/azw3/")"
 check "opds v2 thumb" "200" "$(code -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/thumb/$COVER_UID/")"
 check "opds thumb" "200" "$(code "$BASE/thumb/$COVER_UID")"
 check "opds thumb mime" "image/jpeg" "$(ctype "$BASE/thumb/$COVER_UID")"
@@ -301,25 +300,10 @@ check "opds search feed single entry" "1" "$(grep -o '<entry>' "$DATA/opds-searc
 check "opds download fb2 bytes" "3c3f786d" "$(magic 4 -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/download/$FB2_UID/0/")"
 check "opds download zip bytes" "504b" "$(magic 2 -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/download/$FB2_UID/1/")"
 check "opds convert epub bytes" "504b" "$(magic 2 -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/epub/")"
-check "opds convert mobi bytes" "424f4f4b4d4f4249" "$(magic 8 -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/mobi/")"
+check "opds convert epub3 bytes" "504b" "$(magic 2 -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/epub3/")"
+check "opds convert kfx bytes" "434f4e54" "$(magic 4 -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/kfx/")"
 check "opds thumb jpeg bytes" "ffd8ff" "$(magic 3 "$BASE/thumb/$COVER_UID")"
 check "opds cover jpeg bytes" "ffd8ff" "$(magic 3 "$BASE/cover/$COVER_UID")"
-
-printf '== converter failure ==\n'
-printf '#!/bin/sh\nexit 3\n' >/usr/local/bin/fb2tofail.sh
-chmod +x /usr/local/bin/fb2tofail.sh
-JAR_FAIL=$DATA/fail.txt
-curl -s -c "$JAR_FAIL" -H 'Content-Type: application/json' \
-	-d "{\"username\":\"$E2E_USER\",\"password\":\"$E2E_PASS\"}" \
-	-o /dev/null "$BASE/api/login"
-curl -s -b "$JAR_FAIL" -X PUT -H 'Content-Type: application/json' \
-	-d '{"key":"GOSOPDS_FB2TOEPUB","value":"/usr/local/bin/fb2tofail.sh"}' \
-	-o /dev/null "$BASE/api/admin/settings"
-check "convert failing converter 404" "404" "$(code -b "$JAR_FAIL" -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/epub/")"
-curl -s -b "$JAR_FAIL" -X PUT -H 'Content-Type: application/json' \
-	-d '{"key":"GOSOPDS_FB2TOEPUB","value":"/usr/local/bin/fb2toepub.sh"}' \
-	-o /dev/null "$BASE/api/admin/settings"
-check "convert restored" "200" "$(code -b "$JAR_FAIL" -u "$E2E_USER:$E2E_PASS" "$BASE/opds/v2/convert/$FB2_UID/epub/")"
 
 printf '== auth and shelves ==\n'
 check "login bad password" "401" "$(code -X POST -H 'Content-Type: application/json' -d '{"username":"admin","password":"wrong"}' "$BASE/api/login")"

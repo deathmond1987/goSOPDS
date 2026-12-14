@@ -40,8 +40,11 @@
         {#if b.links.convert_epub}
           <a href={b.links.convert_epub}>EPUB</a>
         {/if}
-        {#if b.links.convert_mobi}
-          <a href={b.links.convert_mobi}>MOBI</a>
+        {#if b.links.convert_epub3}
+          <a href={b.links.convert_epub3}>EPUB 3</a>
+        {/if}
+        {#if b.links.convert_kfx}
+          <a href={b.links.convert_kfx}>KFX</a>
         {/if}
         {#if b.links.viewhtml}
           <Link href={`/read/${b.uid}`}>Полистать</Link>

@@ -162,7 +162,6 @@ for uid in $UIDS; do
 		case "$ext:$mg" in
 		fb2:3c3f786d* | fb2:efbbbf3c*) passed=$((passed + 1)) ;;
 		epub:504b* | zip:504b*) passed=$((passed + 1)) ;;
-		mobi:424f4f4b4d4f4249*) passed=$((passed + 1)) ;;
 		pdf:25504446*) passed=$((passed + 1)) ;;
 		*)
 			passed=$((passed + 1))

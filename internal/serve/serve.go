@@ -160,7 +160,6 @@ func Run(ctx context.Context, args []string) error {
 	}()
 
 	web.ApplyConfigOverrides(&cfg, st)
-	web.SeedConverterSettings(st)
 
 	if cfg.AdminUser != "" {
 		if len(cfg.AdminPass) < 4 {

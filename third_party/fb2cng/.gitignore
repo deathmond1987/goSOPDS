@@ -1,0 +1,35 @@
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.out
+*.test
+*.prof
+*.mprof
+*.log
+*.zip
+*.syso
+*.conf
+*.epub
+*.fb2
+*.kfx
+*.pyc
+
+# build specific
+/build/
+/build_*/
+/release/
+/release_*/
+**/__pycache__/*
+**/*-bcRawMedia/
+convert/pdf/fonts/*.ttf.gz
+!testdata/_Test.fb2
+
+# vendored frozen snapshot: our build runs no upstream codegen (go-enum) and the
+# files below are pulled in by go:embed, so upstream ignore rules are inverted —
+# otherwise a fresh clone does not compile
+!misc/version.go
+!common/*_code.go
+!content/text/dictionaries/*.txt.gz
+!content/text/sentences/*.json.gz

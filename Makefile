@@ -1,4 +1,4 @@
-.PHONY: build test lint tidy run scan corpus stubconvert e2e e2e-ui e2e-real smoke
+.PHONY: build test lint tidy run scan corpus e2e e2e-ui e2e-real smoke
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/gosopds ./cmd/gosopds
@@ -21,9 +21,6 @@ lint:
 
 corpus:
 	go build -trimpath -o bin/gencorpus ./tools/gencorpus
-
-stubconvert:
-	go build -trimpath -o bin/stubconvert ./tools/stubconvert
 
 e2e:
 	docker build -f Dockerfile.e2e -t gosopds:e2e .

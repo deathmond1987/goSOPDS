@@ -3,7 +3,9 @@ package opds
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +19,7 @@ import (
 
 	"gosopds/internal/auth"
 	"gosopds/internal/config"
+	"gosopds/internal/converter"
 	"gosopds/internal/covers"
 	"gosopds/internal/store"
 )
@@ -106,13 +109,23 @@ func setSetting(t *testing.T, st *store.Store, key, value string) {
 	}
 }
 
-func writeScript(t *testing.T, dir, body string) string {
-	t.Helper()
-	p := filepath.Join(dir, "fakeconv")
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
-		t.Fatal(err)
+// partialConverter writes content and then fails, mimicking a converter that
+// leaves a truncated output behind.
+type partialConverter struct{ content []byte }
+
+func (p partialConverter) Convert(_ context.Context, _, outPath, _ string) error {
+	if err := os.WriteFile(outPath, p.content, 0o644); err != nil {
+		return err
 	}
-	return p
+	return errors.New("boom")
+}
+
+// blockingConverter never returns before its context is done.
+type blockingConverter struct{}
+
+func (blockingConverter) Convert(ctx context.Context, _, _, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func TestTranslitAndToASCII(t *testing.T) {
@@ -137,13 +150,15 @@ func TestTranslitAndToASCII(t *testing.T) {
 
 func TestMimeFor(t *testing.T) {
 	cases := map[string]string{
-		"fb2":  "application/fb2+xml",
-		"epub": "application/epub+zip",
-		"mobi": "application/x-mobipocket-ebook",
-		"pdf":  "application/pdf",
-		"doc":  "application/msword",
-		"txt":  "text/plain",
-		"xyz":  "application/octet-stream",
+		"fb2":   "application/fb2+xml",
+		"epub":  "application/epub+zip",
+		"epub3": "application/epub+zip",
+		"kfx":   "application/vnd.amazon.kfx",
+		"mobi":  "application/octet-stream",
+		"pdf":   "application/pdf",
+		"doc":   "application/msword",
+		"txt":   "text/plain",
+		"xyz":   "application/octet-stream",
 	}
 	for ext, want := range cases {
 		if got := mimeFor(ext); got != want {
@@ -285,7 +300,7 @@ func TestDownloadFilenameSetting(t *testing.T) {
 }
 
 func TestBookEntryDeliveryLinks(t *testing.T) {
-	st, srv := seedDelivery(t)
+	_, srv := seedDelivery(t)
 	var fb2, epub Entry
 	srv.st.View(func(tx *bolt.Tx) error {
 		b1, _ := store.GetBook(tx, 1)
@@ -317,10 +332,11 @@ func TestBookEntryDeliveryLinks(t *testing.T) {
 		if l.Rel == relAcqOpenAccess && l.Href == "/opds/v2/download/4/0/" && l.Type != mimeEPUB {
 			t.Fatalf("epub acq type = %q", l.Type)
 		}
+		if strings.HasPrefix(l.Href, "/opds/v2/convert/") {
+			t.Fatalf("epub must not announce convert link: %+v", l)
+		}
 	}
-	setSetting(t, st, "GOSOPDS_FB2TOEPUB", "/bin/true")
-	setSetting(t, st, "GOSOPDS_FB2TOMOBI", "/bin/true")
-	var convEpub, convMobi bool
+	var convEpub, convEPUB3, convKFX bool
 	srv.st.View(func(tx *bolt.Tx) error {
 		b1, _ := store.GetBook(tx, 1)
 		ds := loadDeliverySettings(srv.st)
@@ -329,21 +345,24 @@ func TestBookEntryDeliveryLinks(t *testing.T) {
 			if l.Href == "/opds/v2/convert/1/epub/" && l.Type == mimeEPUB {
 				convEpub = true
 			}
-			if l.Href == "/opds/v2/convert/1/mobi/" && l.Type == mimeMOBI {
-				convMobi = true
+			if l.Href == "/opds/v2/convert/1/epub3/" && l.Type == mimeEPUB {
+				convEPUB3 = true
+			}
+			if l.Href == "/opds/v2/convert/1/kfx/" && l.Type == mimeKFX {
+				convKFX = true
 			}
 		}
 		return nil
 	})
-	if !convEpub || !convMobi {
-		t.Fatalf("convert links epub=%v mobi=%v", convEpub, convMobi)
+	if !convEpub || !convEPUB3 || !convKFX {
+		t.Fatalf("convert links epub=%v epub3=%v kfx=%v", convEpub, convEPUB3, convKFX)
 	}
 }
 
 func TestConvertOK(t *testing.T) {
-	st, srv := seedDelivery(t)
-	script := writeScript(t, t.TempDir(), "printf 'CONVERTED-EPUB' > \"$2\"\n")
-	setSetting(t, st, "GOSOPDS_FB2TOEPUB", script)
+	_, srv := seedDelivery(t)
+	fc := &converter.FakeConverter{Content: []byte("CONVERTED-EPUB")}
+	srv.conv = fc
 	w := doGet(t, srv, "/opds/v2/convert/1/epub/")
 	if w.Code != http.StatusOK {
 		t.Fatalf("code = %d body: %s", w.Code, w.Body.String())
@@ -357,12 +376,25 @@ func TestConvertOK(t *testing.T) {
 	if cd := w.Header().Get("Content-Disposition"); cd != `attachment; filename="Prostaja_kniga.epub"` {
 		t.Fatalf("content-disposition = %q", cd)
 	}
+	calls := fc.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %d", len(calls))
+	}
+	if calls[0].Format != converter.FormatEPUB {
+		t.Fatalf("format = %q", calls[0].Format)
+	}
+	if !strings.HasSuffix(calls[0].Src, ".fb2") {
+		t.Fatalf("src = %q", calls[0].Src)
+	}
+	if !strings.HasSuffix(calls[0].OutPath, ".epub") {
+		t.Fatalf("out = %q", calls[0].OutPath)
+	}
 }
 
 func TestConvertFromArchive(t *testing.T) {
-	st, srv := seedDelivery(t)
-	script := writeScript(t, t.TempDir(), `case "$1" in *.fb2) cp "$1" "$2" ;; *) exit 1 ;; esac`)
-	setSetting(t, st, "GOSOPDS_FB2TOEPUB", script)
+	_, srv := seedDelivery(t)
+	fc := &converter.FakeConverter{Content: []byte(zipFb2Content)}
+	srv.conv = fc
 	w := doGet(t, srv, "/opds/v2/convert/2/epub/")
 	if w.Code != http.StatusOK {
 		t.Fatalf("code = %d", w.Code)
@@ -370,34 +402,62 @@ func TestConvertFromArchive(t *testing.T) {
 	if w.Body.String() != zipFb2Content {
 		t.Fatalf("body = %q", w.Body.String())
 	}
+	calls := fc.Calls()
+	if len(calls) != 1 || !strings.HasSuffix(calls[0].Src, ".fb2") {
+		t.Fatalf("archive source must keep .fb2 extension: %+v", calls)
+	}
 }
 
-func TestConvertMobi(t *testing.T) {
-	st, srv := seedDelivery(t)
-	script := writeScript(t, t.TempDir(), "printf 'MOBI-OUT' > \"$2\"\n")
-	setSetting(t, st, "GOSOPDS_FB2TOMOBI", script)
-	w := doGet(t, srv, "/opds/v2/convert/1/mobi/")
-	if w.Code != http.StatusOK {
-		t.Fatalf("code = %d", w.Code)
+func TestConvertEPUB3AndKFX(t *testing.T) {
+	for _, tc := range []struct {
+		ctype  string
+		format string
+		mime   string
+	}{
+		{"epub3", converter.FormatEPUB3, mimeEPUB},
+		{"kfx", converter.FormatKFX, mimeKFX},
+	} {
+		t.Run(tc.ctype, func(t *testing.T) {
+			_, srv := seedDelivery(t)
+			fc := &converter.FakeConverter{Content: []byte("CONVERTED-OUT")}
+			srv.conv = fc
+			w := doGet(t, srv, "/opds/v2/convert/1/"+tc.ctype+"/")
+			if w.Code != http.StatusOK {
+				t.Fatalf("code = %d body: %s", w.Code, w.Body.String())
+			}
+			if w.Body.String() != "CONVERTED-OUT" {
+				t.Fatalf("body = %q", w.Body.String())
+			}
+			if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, tc.mime) {
+				t.Fatalf("content-type = %q", ct)
+			}
+			wantName := `attachment; filename="Prostaja_kniga.` + tc.ctype + `"`
+			if cd := w.Header().Get("Content-Disposition"); cd != wantName {
+				t.Fatalf("content-disposition = %q", cd)
+			}
+			calls := fc.Calls()
+			if len(calls) != 1 || calls[0].Format != tc.format {
+				t.Fatalf("calls = %+v", calls)
+			}
+		})
 	}
-	if w.Body.String() != "MOBI-OUT" {
-		t.Fatalf("body = %q", w.Body.String())
-	}
-	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, mimeMOBI) {
-		t.Fatalf("content-type = %q", ct)
+}
+
+func TestConvertMOBIRejected(t *testing.T) {
+	_, srv := seedDelivery(t)
+	srv.conv = &converter.FakeConverter{Content: []byte("x")}
+	if w := doGet(t, srv, "/opds/v2/convert/1/mobi/"); w.Code != http.StatusNotFound {
+		t.Fatalf("mobi code = %d", w.Code)
 	}
 }
 
 func TestConvertFailures(t *testing.T) {
-	st, srv := seedDelivery(t)
-	if w := doGet(t, srv, "/opds/v2/convert/1/epub/"); w.Code != http.StatusNotFound {
-		t.Fatalf("unconfigured code = %d", w.Code)
-	}
-	script := writeScript(t, t.TempDir(), "exit 1\n")
-	setSetting(t, st, "GOSOPDS_FB2TOEPUB", script)
+	_, srv := seedDelivery(t)
+	srv.conv = partialConverter{}
 	if w := doGet(t, srv, "/opds/v2/convert/1/epub/"); w.Code != http.StatusNotFound {
 		t.Fatalf("failing converter code = %d", w.Code)
 	}
+	srv.conv = &converter.FakeConverter{}
 	if w := doGet(t, srv, "/opds/v2/convert/4/epub/"); w.Code != http.StatusNotFound {
 		t.Fatalf("non-fb2 code = %d", w.Code)
 	}
@@ -412,7 +472,7 @@ func TestConvertFailures(t *testing.T) {
 func TestDeliveryRejectsUnavailableBook(t *testing.T) {
 	st, srv := seedDelivery(t)
 	setSetting(t, st, "GOSOPDS_AUTH", "true")
-	setSetting(t, st, "GOSOPDS_FB2TOEPUB", "/bin/false")
+	srv.conv = &converter.FakeConverter{Content: []byte("x")}
 	if _, err := auth.EnsureUser(st, "reader", "secret1", false); err != nil {
 		t.Fatal(err)
 	}
@@ -443,9 +503,8 @@ func TestDeliveryRejectsUnavailableBook(t *testing.T) {
 }
 
 func TestConvertRejectsPartialOutputOnConverterFailure(t *testing.T) {
-	st, srv := seedDelivery(t)
-	script := writeScript(t, t.TempDir(), "printf 'PARTIAL-EPUB' > \"$2\"\nexit 1\n")
-	setSetting(t, st, "GOSOPDS_FB2TOEPUB", script)
+	_, srv := seedDelivery(t)
+	srv.conv = partialConverter{content: []byte("PARTIAL-EPUB")}
 	w := doGet(t, srv, "/opds/v2/convert/1/epub/")
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("code = %d body = %q", w.Code, w.Body.String())
@@ -453,9 +512,8 @@ func TestConvertRejectsPartialOutputOnConverterFailure(t *testing.T) {
 }
 
 func TestConvertTimeout(t *testing.T) {
-	st, srv := seedDelivery(t)
-	script := writeScript(t, t.TempDir(), "printf 'PARTIAL-EPUB' > \"$2\"\nexec sleep 2\n")
-	setSetting(t, st, "GOSOPDS_FB2TOEPUB", script)
+	_, srv := seedDelivery(t)
+	srv.conv = blockingConverter{}
 	old := convertTimeout
 	convertTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { convertTimeout = old })
@@ -469,9 +527,8 @@ func TestConvertTimeout(t *testing.T) {
 }
 
 func TestConvertConcurrencyLimit(t *testing.T) {
-	st, srv := seedDelivery(t)
-	script := writeScript(t, t.TempDir(), "printf 'CONVERTED-EPUB' > \"$2\"\n")
-	setSetting(t, st, "GOSOPDS_FB2TOEPUB", script)
+	_, srv := seedDelivery(t)
+	srv.conv = &converter.FakeConverter{Content: []byte("CONVERTED-EPUB")}
 	srv.convSem <- struct{}{}
 	srv.convSem <- struct{}{}
 	if w := doGet(t, srv, "/opds/v2/convert/1/epub/"); w.Code != http.StatusServiceUnavailable {
@@ -524,14 +581,12 @@ func TestThumbUnavailableBook(t *testing.T) {
 func TestLoadDeliverySettingsAppliesAllKeys(t *testing.T) {
 	st, _ := seedDelivery(t)
 	ds := loadDeliverySettings(st)
-	if !ds.titleAsFilename || ds.fb2toepub != "" || ds.fb2tomobi != "" {
+	if !ds.titleAsFilename {
 		t.Fatalf("defaults: %+v", ds)
 	}
 	setSetting(t, st, "GOSOPDS_TITLE_AS_FILENAME", "off")
-	setSetting(t, st, "GOSOPDS_FB2TOEPUB", "/usr/bin/fb2c")
-	setSetting(t, st, "GOSOPDS_FB2TOMOBI", "/usr/bin/fb2m")
 	ds = loadDeliverySettings(st)
-	if ds.titleAsFilename || ds.fb2toepub != "/usr/bin/fb2c" || ds.fb2tomobi != "/usr/bin/fb2m" {
+	if ds.titleAsFilename {
 		t.Fatalf("overrides: %+v", ds)
 	}
 }

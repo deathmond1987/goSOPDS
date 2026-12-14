@@ -237,7 +237,7 @@ func TestInfo(t *testing.T) {
 	if resp.RandomBook == nil || resp.RandomBook.Title == "" {
 		t.Fatalf("random book missing: %+v", resp.RandomBook)
 	}
-	if len(resp.Scripts) != 5 || len(resp.Nozip) != 2 {
+	if len(resp.Scripts) != 5 || len(resp.Nozip) != 1 || resp.Nozip[0] != "epub" {
 		t.Fatalf("scripts/nozip: %+v", resp)
 	}
 }
@@ -534,53 +534,35 @@ func TestBookAnnotation(t *testing.T) {
 }
 
 func TestBookConverterLinks(t *testing.T) {
-	st, srv := seedStore(t)
-	put := func(key, value string) {
-		t.Helper()
-		raw, _ := json.Marshal(store.Setting{Value: value, UpdateTime: store.NowRFC3339()})
-		err := st.Update(func(tx *bolt.Tx) error {
-			return tx.Bucket([]byte("settings")).Put([]byte(key), raw)
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	_, srv := seedStore(t)
 	var resp bookResponse
-	decode(t, doGet(t, srv, "/api/book/1"), &resp)
-	if resp.Book.Links.ConvertEPUB != "" || resp.Book.Links.ConvertMOBI != "" {
-		t.Fatalf("convert links before configuration: %+v", resp.Book.Links)
-	}
-	put("GOSOPDS_FB2TOEPUB", "/usr/local/bin/fb2toepub.sh")
-	put("GOSOPDS_FB2TOMOBI", "/usr/local/bin/fb2tomobi.sh")
 	decode(t, doGet(t, srv, "/api/book/1"), &resp)
 	if resp.Book.Links.ConvertEPUB != "/opds/v2/convert/1/epub/" {
 		t.Fatalf("epub link = %q", resp.Book.Links.ConvertEPUB)
 	}
-	if resp.Book.Links.ConvertMOBI != "/opds/v2/convert/1/mobi/" {
-		t.Fatalf("mobi link = %q", resp.Book.Links.ConvertMOBI)
+	if resp.Book.Links.ConvertEPUB3 != "/opds/v2/convert/1/epub3/" {
+		t.Fatalf("epub3 link = %q", resp.Book.Links.ConvertEPUB3)
+	}
+	if resp.Book.Links.ConvertKFX != "/opds/v2/convert/1/kfx/" {
+		t.Fatalf("kfx link = %q", resp.Book.Links.ConvertKFX)
 	}
 	var list booksResponse
 	decode(t, doGet(t, srv, "/api/books?limit=10"), &list)
 	var found bool
 	for _, it := range list.Items {
-		if it.UID == 1 && it.Links.ConvertEPUB == "/opds/v2/convert/1/epub/" {
+		if it.UID == 1 && it.Links.ConvertEPUB == "/opds/v2/convert/1/epub/" &&
+			it.Links.ConvertEPUB3 == "/opds/v2/convert/1/epub3/" &&
+			it.Links.ConvertKFX == "/opds/v2/convert/1/kfx/" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("convert link missing in list: %+v", list.Items)
+		t.Fatalf("convert links missing in list: %+v", list.Items)
 	}
 	var info infoResponse
 	decode(t, doGet(t, srv, "/api/info"), &info)
-	if !info.Fb2toepub || !info.Fb2tomobi {
-		t.Fatalf("info flags: %+v", info)
-	}
-	put("GOSOPDS_FB2TOEPUB", "")
-	put("GOSOPDS_FB2TOMOBI", "")
-	var cleared bookResponse
-	decode(t, doGet(t, srv, "/api/book/1"), &cleared)
-	if cleared.Book.Links.ConvertEPUB != "" || cleared.Book.Links.ConvertMOBI != "" {
-		t.Fatalf("convert links survived empty settings: %+v", cleared.Book.Links)
+	if len(info.Nozip) != 1 || info.Nozip[0] != "epub" {
+		t.Fatalf("nozip = %v", info.Nozip)
 	}
 }
 
@@ -900,9 +882,6 @@ func TestLoadWebSettingsAppliesAllKeys(t *testing.T) {
 	if set.title != "HomeLib" || set.maxItems != 60 || set.splitItems != 300 || !set.doublesHide {
 		t.Fatalf("defaults: %+v", set)
 	}
-	if set.fb2toepubPath != "" || set.fb2tomobiPath != "" {
-		t.Fatalf("defaults paths: %+v", set)
-	}
 	put := func(key, value string) {
 		t.Helper()
 		raw, _ := json.Marshal(store.Setting{Value: value, UpdateTime: store.NowRFC3339()})
@@ -917,12 +896,9 @@ func TestLoadWebSettingsAppliesAllKeys(t *testing.T) {
 	put("GOSOPDS_MAXITEMS", "25")
 	put("GOSOPDS_SPLITITEMS", "100")
 	put("GOSOPDS_DOUBLES_HIDE", "0")
-	put("GOSOPDS_FB2TOEPUB", "/opt/fb2toepub.sh")
-	put("GOSOPDS_FB2TOMOBI", "/opt/fb2tomobi.sh")
 	set = loadWebSettings(st)
 	if set.title != "Моя библиотека" || set.subtitle != "личная коллекция" ||
-		set.maxItems != 25 || set.splitItems != 100 || set.doublesHide ||
-		set.fb2toepubPath != "/opt/fb2toepub.sh" || set.fb2tomobiPath != "/opt/fb2tomobi.sh" {
+		set.maxItems != 25 || set.splitItems != 100 || set.doublesHide {
 		t.Fatalf("overrides: %+v", set)
 	}
 	put("GOSOPDS_MAXITEMS", "-5")

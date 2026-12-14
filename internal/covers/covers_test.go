@@ -501,7 +501,7 @@ func TestCacheLRU(t *testing.T) {
 	}
 }
 
-func TestExtractMobiCover(t *testing.T) {
+func TestExtractMobiUnsupported(t *testing.T) {
 	data, err := os.ReadFile("../bookmeta/testdata/robin_cook.mobi")
 	if err != nil {
 		t.Fatal(err)
@@ -510,22 +510,8 @@ func TestExtractMobiCover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 37293 {
-		t.Fatalf("cover: %d bytes", len(got))
-	}
-}
-
-func TestExtractMobiNoCover(t *testing.T) {
-	data, err := os.ReadFile("../bookmeta/testdata/badfile.fb2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := Extract(data, "broken.mobi")
-	if err != nil {
-		t.Fatal(err)
-	}
 	if got != nil {
-		t.Fatal("expected nil cover for invalid mobi")
+		t.Fatalf("mobi cover: %d bytes, want none", len(got))
 	}
 }
 

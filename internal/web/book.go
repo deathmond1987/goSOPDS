@@ -23,7 +23,6 @@ func (s *Server) handleBook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "book not found")
 		return
 	}
-	set := loadWebSettings(s.st)
 	var (
 		b      store.Book
 		ok     bool
@@ -48,7 +47,7 @@ func (s *Server) handleBook(w http.ResponseWriter, r *http.Request) {
 	b = one[0]
 	var item bookItem
 	_ = s.st.View(func(tx *bolt.Tx) error {
-		item = s.makeItem(tx, b, set)
+		item = s.makeItem(tx, b)
 		return nil
 	})
 	if name, ok := s.sessionUser(r); ok {

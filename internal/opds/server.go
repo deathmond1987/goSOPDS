@@ -12,6 +12,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"gosopds/internal/converter"
 	"gosopds/internal/covers"
 	"gosopds/internal/store"
 	"gosopds/internal/version"
@@ -97,11 +98,12 @@ type Server struct {
 	st      *store.Store
 	cv      *covers.Cache
 	cfg     config.Config
+	conv    converter.Converter
 	convSem chan struct{}
 }
 
 func NewServer(st *store.Store, cv *covers.Cache, cfg config.Config) *Server {
-	return &Server{st: st, cv: cv, cfg: cfg, convSem: make(chan struct{}, maxConcurrentConverts)}
+	return &Server{st: st, cv: cv, cfg: cfg, conv: converter.New(nil), convSem: make(chan struct{}, maxConcurrentConverts)}
 }
 
 func (s *Server) Register(mux *http.ServeMux) {

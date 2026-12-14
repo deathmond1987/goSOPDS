@@ -23,8 +23,6 @@ func Extract(data []byte, filename string) ([]byte, error) {
 		return fb2Cover(data)
 	case strings.HasSuffix(lower, ".epub"):
 		return epubCover(data)
-	case strings.HasSuffix(lower, ".mobi"):
-		return mobiCover(data)
 	case strings.HasSuffix(lower, ".zip"):
 		return zipInnerCover(data)
 	default:
@@ -39,7 +37,7 @@ func zipInnerCover(data []byte) ([]byte, error) {
 	}
 	for _, zf := range zr.File {
 		lower := strings.ToLower(zf.Name)
-		if !strings.HasSuffix(lower, ".fb2") && !strings.HasSuffix(lower, ".epub") && !strings.HasSuffix(lower, ".mobi") {
+		if !strings.HasSuffix(lower, ".fb2") && !strings.HasSuffix(lower, ".epub") {
 			continue
 		}
 		inner, err := readZipEntry(zr, zf.Name)

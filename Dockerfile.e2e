@@ -8,17 +8,16 @@ RUN npm run build --prefix web
 FROM golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY third_party/fb2cng/go.mod ./third_party/fb2cng/
 RUN go mod download
 COPY . .
 COPY --from=spa /src/internal/web/dist ./internal/web/dist
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/gosopds ./cmd/gosopds && \
-	CGO_ENABLED=0 go build -trimpath -o /out/gencorpus ./tools/gencorpus && \
-	CGO_ENABLED=0 go build -trimpath -o /out/stubconvert ./tools/stubconvert
+	CGO_ENABLED=0 go build -trimpath -o /out/gencorpus ./tools/gencorpus
 
 FROM alpine:3.20
 RUN apk add --no-cache curl jq
-COPY --from=build /out/gosopds /out/gencorpus /out/stubconvert /usr/local/bin/
-COPY tools/stubconvert/fb2toepub.sh tools/stubconvert/fb2tomobi.sh /usr/local/bin/
+COPY --from=build /out/gosopds /out/gencorpus /usr/local/bin/
 COPY scripts/e2e-corpus.sh /usr/local/bin/e2e-corpus.sh
-RUN chmod +x /usr/local/bin/fb2toepub.sh /usr/local/bin/fb2tomobi.sh /usr/local/bin/e2e-corpus.sh
+RUN chmod +x /usr/local/bin/e2e-corpus.sh
 ENTRYPOINT ["/usr/local/bin/e2e-corpus.sh"]

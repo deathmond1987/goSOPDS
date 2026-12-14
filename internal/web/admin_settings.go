@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -166,29 +165,6 @@ func parseIntSetting(v string) (int, bool) {
 		return 0, false
 	}
 	return n, true
-}
-
-func SeedConverterSettings(st *store.Store) {
-	seed := func(key string) {
-		v := strings.TrimSpace(os.Getenv(key))
-		if v == "" {
-			return
-		}
-		_ = st.Update(func(tx *bolt.Tx) error {
-			b := tx.Bucket([]byte("settings"))
-			if b == nil {
-				return nil
-			}
-			if _, ok := bucketSettingGet(b, key); ok {
-				return nil
-			}
-			rec := store.Setting{Value: v, UpdateTime: store.NowRFC3339()}
-			raw, _ := json.Marshal(rec)
-			return b.Put([]byte(key), raw)
-		})
-	}
-	seed("GOSOPDS_FB2TOEPUB")
-	seed("GOSOPDS_FB2TOMOBI")
 }
 
 func ApplyConfigOverrides(cfg *config.Config, st *store.Store) {

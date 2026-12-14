@@ -142,11 +142,12 @@ func (s *Server) bookEntry(tx *bolt.Tx, b store.Book, ds deliverySettings) Entry
 			Link{Rel: relThumbnail, Href: fmt.Sprintf("/opds/v2/thumb/%d/", b.UID), Type: "image/jpeg"},
 		)
 	}
-	if ds.fb2toepub != "" && strings.EqualFold(b.Ext, "fb2") {
-		e.Links = append(e.Links, Link{Rel: relAcqOpenAccess, Href: fmt.Sprintf("/opds/v2/convert/%d/epub/", b.UID), Type: mimeEPUB})
-	}
-	if ds.fb2tomobi != "" && strings.EqualFold(b.Ext, "fb2") {
-		e.Links = append(e.Links, Link{Rel: relAcqOpenAccess, Href: fmt.Sprintf("/opds/v2/convert/%d/mobi/", b.UID), Type: mimeMOBI})
+	if strings.EqualFold(b.Ext, "fb2") {
+		e.Links = append(e.Links,
+			Link{Rel: relAcqOpenAccess, Href: fmt.Sprintf("/opds/v2/convert/%d/epub/", b.UID), Type: mimeEPUB},
+			Link{Rel: relAcqOpenAccess, Href: fmt.Sprintf("/opds/v2/convert/%d/epub3/", b.UID), Type: mimeEPUB},
+			Link{Rel: relAcqOpenAccess, Href: fmt.Sprintf("/opds/v2/convert/%d/kfx/", b.UID), Type: mimeKFX},
+		)
 	}
 	return e
 }

@@ -39,7 +39,7 @@ func newCountScanner(t *testing.T, lib string, buf *bytes.Buffer) *Scanner {
 	}
 	return New(st, config.Config{
 		RootLib:        lib,
-		BookExtensions: ".pdf .djvu .fb2 .epub .mobi",
+		BookExtensions: ".pdf .djvu .fb2 .epub",
 		InpxEnable:     true,
 		InpxSkip:       true,
 		ZipScan:        true,
@@ -68,8 +68,8 @@ func TestCountCandidates(t *testing.T) {
 		t.Fatalf("count = %d, want 3 (root inpx only + sub book + sub zip)", got)
 	}
 	s.cfg.InpxEnable = false
-	if got := s.countCandidates(context.Background()); got != 6 {
-		t.Fatalf("count inpx off = %d, want 6", got)
+	if got := s.countCandidates(context.Background()); got != 5 {
+		t.Fatalf("count inpx off = %d, want 5 (c.mobi and f.txt are not books)", got)
 	}
 	s.cfg.InpxEnable = true
 	s.cfg.ZipScan = false
@@ -156,7 +156,7 @@ func TestScanProgressLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := int64(3 + progressFillFiles)
+	want := int64(2 + progressFillFiles)
 	if stats.FilesTotal.Load() != want {
 		t.Fatalf("FilesTotal = %d, want %d", stats.FilesTotal.Load(), want)
 	}

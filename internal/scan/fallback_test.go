@@ -44,6 +44,7 @@ func TestScanFallbackFiles(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(lib, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	copyFile(t, "../bookmeta/testdata/262001.fb2", filepath.Join(lib, "sub", "classic.fb2"))
 	copyFile(t, "../bookmeta/testdata/robin_cook.mobi", filepath.Join(lib, "sub", "robin_cook.mobi"))
 	if err := os.WriteFile(filepath.Join(lib, "sub", "notes.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -52,32 +53,29 @@ func TestScanFallbackFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stats.BooksAdded.Load() != 2 || stats.BadFiles.Load() != 1 || stats.IgnoredFiles.Load() != 1 {
+	if stats.BooksAdded.Load() != 2 || stats.BadFiles.Load() != 1 || stats.IgnoredFiles.Load() != 2 {
 		t.Fatalf("stats: added=%d bad=%d ignored=%d", stats.BooksAdded.Load(), stats.BadFiles.Load(), stats.IgnoredFiles.Load())
 	}
 	books := allBooks(t, st)
 	if len(books) != 2 {
 		t.Fatalf("books: %d", len(books))
 	}
-	var mobi *store.Book
+	var sub *store.Book
 	for i := range books {
-		if books[i].Title == "Vector" {
-			mobi = &books[i]
+		if books[i].Path == "sub" {
+			sub = &books[i]
 		}
 	}
-	if mobi == nil {
-		t.Fatal("mobi book not found")
+	if sub == nil {
+		t.Fatal("sub book not found")
 	}
-	if mobi.Path != "sub" || mobi.Catalog != "sub" || mobi.Ext != "mobi" || mobi.Docdate != "2011-11-20" {
-		t.Errorf("mobi book: %+v", mobi)
+	if sub.Catalog != "sub" || sub.Ext != "fb2" || sub.Filename != "classic.fb2" {
+		t.Errorf("sub book: %+v", sub)
 	}
-	if mobi.CatType != store.CatNormal {
-		t.Errorf("cat type: %d", mobi.CatType)
+	if sub.CatType != store.CatNormal {
+		t.Errorf("cat type: %d", sub.CatType)
 	}
-	if len(mobi.Authors) != 1 || mobi.Authors[0] != "Cook Robin" {
-		t.Errorf("authors: %v", mobi.Authors)
-	}
-	if !lookupUIDOK(t, s, st, "sub/robin_cook.mobi") {
+	if !lookupUIDOK(t, s, st, "sub/classic.fb2") {
 		t.Error("uid identity missing")
 	}
 	if node, ok := catalogNode(t, st, "sub"); !ok || node.CatType != store.CatNormal {
@@ -90,7 +88,7 @@ func TestScanFallbackFiles(t *testing.T) {
 	if stats2.BooksAdded.Load() != 0 || stats2.BooksUnchanged.Load() != 2 {
 		t.Errorf("rescan: added=%d unchanged=%d", stats2.BooksAdded.Load(), stats2.BooksUnchanged.Load())
 	}
-	if err := os.Remove(filepath.Join(lib, "sub", "robin_cook.mobi")); err != nil {
+	if err := os.Remove(filepath.Join(lib, "sub", "classic.fb2")); err != nil {
 		t.Fatal(err)
 	}
 	stats3, err := s.Scan(context.Background())

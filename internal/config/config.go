@@ -117,7 +117,7 @@ func Load() Config {
 		ListenAddr:                envOr("GOSOPDS_LISTEN_ADDR", ":8080"),
 		RootLib:                   envOr("GOSOPDS_ROOT_LIB", "/library"),
 		TempDir:                   envOr("GOSOPDS_TEMP_DIR", os.TempDir()),
-		BookExtensions:            envOr("GOSOPDS_BOOK_EXTENSIONS", ".pdf .djvu .fb2 .epub .mobi"),
+		BookExtensions:            envOr("GOSOPDS_BOOK_EXTENSIONS", ".pdf .djvu .fb2 .epub"),
 		InpxEnable:                envBool("GOSOPDS_INPX_ENABLE", true),
 		InpxSkip:                  envBool("GOSOPDS_INPX_SKIP_UNCHANGED", true),
 		InpxTestZip:               envBool("GOSOPDS_INPX_TEST_ZIP", false),

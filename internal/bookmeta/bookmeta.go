@@ -151,8 +151,6 @@ func Parse(data []byte, filename string) (*Meta, error) {
 		return parseFB2(data, filename)
 	case ".epub":
 		return parseEPUB(data, filename)
-	case ".mobi":
-		return parseMOBI(data, filename)
 	case ".pdf", ".djvu", ".doc", ".docx", ".rtf", ".txt":
 		return &Meta{Name: filename, Title: filename, Format: e[1:]}, nil
 	case ".xml":
@@ -165,10 +163,6 @@ func Parse(data []byte, filename string) (*Meta, error) {
 		}
 		if isEPUBFile(data) {
 			return parseEPUB(data, filename)
-		}
-	default:
-		if hasMobiMagic(data) {
-			return parseMOBI(data, filename)
 		}
 	}
 	return nil, fmt.Errorf("file type %q is not supported", e)
@@ -185,10 +179,6 @@ func xmlRootTag(data []byte) string {
 			return se.Name.Local
 		}
 	}
-}
-
-func hasMobiMagic(data []byte) bool {
-	return len(data) >= 68 && string(data[60:68]) == "BOOKMOBI"
 }
 
 func fb2ZipEntry(data []byte) ([]byte, bool) {

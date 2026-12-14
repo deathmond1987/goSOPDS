@@ -154,7 +154,7 @@ func (s *Server) handleBooks(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.st.View(func(tx *bolt.Tx) error {
 		for _, b := range pageBooks {
-			it := s.makeItem(tx, b, set)
+			it := s.makeItem(tx, b)
 			it.Doubles = doubles[b.UID]
 			if typ == "u" {
 				it.OnShelf = true

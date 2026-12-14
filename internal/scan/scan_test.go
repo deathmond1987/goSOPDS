@@ -67,7 +67,7 @@ func newTestScanner(t *testing.T) (*Scanner, *store.Store, string) {
 		DataDir:        data,
 		RootLib:        lib,
 		TempDir:        data,
-		BookExtensions: ".pdf .djvu .fb2 .epub .mobi",
+		BookExtensions: ".pdf .djvu .fb2 .epub",
 		InpxEnable:     true,
 		InpxSkip:       true,
 		ZipScan:        true,

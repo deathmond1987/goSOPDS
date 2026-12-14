@@ -76,8 +76,11 @@
         {#if data.book.links.convert_epub}
           <a href={data.book.links.convert_epub}>Конвертировать в EPUB</a>
         {/if}
-        {#if data.book.links.convert_mobi}
-          <a href={data.book.links.convert_mobi}>Конвертировать в MOBI</a>
+        {#if data.book.links.convert_epub3}
+          <a href={data.book.links.convert_epub3}>Конвертировать в EPUB 3</a>
+        {/if}
+        {#if data.book.links.convert_kfx}
+          <a href={data.book.links.convert_kfx}>Конвертировать в KFX</a>
         {/if}
         {#if data.book.links.viewhtml}
           <Link href={`/read/${data.book.uid}`}>Полистать</Link>

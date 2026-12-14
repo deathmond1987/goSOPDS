@@ -111,7 +111,7 @@ func TestOPDSDownloadShelf(t *testing.T) {
 func TestOPDSConvertShelf(t *testing.T) {
 	st, srv := seedDelivery(t)
 	setSetting(t, st, "GOSOPDS_AUTH", "true")
-	setSetting(t, st, "GOSOPDS_FB2TOEPUB", "/bin/false")
+	srv.conv = partialConverter{}
 	if _, err := auth.EnsureUser(st, "reader", "secret1", false); err != nil {
 		t.Fatal(err)
 	}

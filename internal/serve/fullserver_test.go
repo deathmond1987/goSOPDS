@@ -57,7 +57,7 @@ func newFullServer(t *testing.T) *fullServer {
 		DataDir:        dataDir,
 		RootLib:        rootLib,
 		TempDir:        filepath.Join(tmp, "temp"),
-		BookExtensions: ".pdf .djvu .fb2 .epub .mobi",
+		BookExtensions: ".pdf .djvu .fb2 .epub",
 		ScanWorkers:    2,
 		InpxEnable:     true,
 		ZipScan:        true,
@@ -159,22 +159,6 @@ func (fs *fullServer) uidOf(title string) uint64 {
 	}
 	fs.t.Fatalf("book %q not found in %d items", title, len(resp.Items))
 	return 0
-}
-
-func (fs *fullServer) writeStubConverter(format string, fail bool) string {
-	fs.t.Helper()
-	dir := fs.t.TempDir()
-	script := filepath.Join(dir, "stub-"+format+".sh")
-	body := "#!/bin/sh\n"
-	if fail {
-		body += "exit 3\n"
-	} else {
-		body += "printf 'STUB-" + format + "-OUTPUT' > \"$2\"\n"
-	}
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		fs.t.Fatal(err)
-	}
-	return script
 }
 
 func (fs *fullServer) putSetting(key, value string, cookie string) *httptest.ResponseRecorder {
@@ -342,31 +326,50 @@ func TestFullServerDownload(t *testing.T) {
 func TestFullServerConvert(t *testing.T) {
 	fs := newFullServer(t)
 	uid := fs.uidOf("Мастер и Маргарита")
-	if w := fs.doBasic(http.MethodGet, fmt.Sprintf("/opds/v2/convert/%d/epub", uid), nil); w.Code != http.StatusNotFound {
-		t.Errorf("convert without converter: code = %d, want 404", w.Code)
-	}
 	if w := fs.doBasic(http.MethodGet, fmt.Sprintf("/opds/v2/convert/%d/pdf", uid), nil); w.Code != http.StatusNotFound {
 		t.Errorf("convert bad ctype: code = %d, want 404", w.Code)
 	}
-	cookie := fs.login("admin", "secret123")
-	if w := fs.putSetting("GOSOPDS_FB2TOEPUB", fs.writeStubConverter("epub", false), cookie); w.Code != http.StatusOK {
-		t.Fatalf("put setting: %d %s", w.Code, w.Body.String())
+	if w := fs.doBasic(http.MethodGet, fmt.Sprintf("/opds/v2/convert/%d/mobi", uid), nil); w.Code != http.StatusNotFound {
+		t.Errorf("convert mobi: code = %d, want 404", w.Code)
+	}
+	if w := fs.doBasic(http.MethodGet, "/opds/v2/convert/999999/epub", nil); w.Code != http.StatusNotFound {
+		t.Errorf("convert unknown uid: code = %d, want 404", w.Code)
 	}
 	w := fs.doBasic(http.MethodGet, fmt.Sprintf("/opds/v2/convert/%d/epub", uid), nil)
 	if w.Code != http.StatusOK {
-		t.Fatalf("convert: code = %d, body: %s", w.Code, w.Body.String())
+		t.Fatalf("convert epub: code = %d, body: %s", w.Code, w.Body.String())
 	}
 	if !strings.Contains(w.Header().Get("Content-Type"), "epub") {
 		t.Errorf("content-type = %q", w.Header().Get("Content-Type"))
 	}
-	if !bytes.Contains(w.Body.Bytes(), []byte("STUB-epub-OUTPUT")) {
-		t.Error("converter output not served")
+	if !bytes.HasPrefix(w.Body.Bytes(), []byte("PK\x03\x04")) {
+		t.Error("epub output is not a zip container")
 	}
-	if w := fs.putSetting("GOSOPDS_FB2TOMOBI", fs.writeStubConverter("mobi", true), cookie); w.Code != http.StatusOK {
-		t.Fatalf("put mobi setting: %d", w.Code)
+	e3 := fs.doBasic(http.MethodGet, fmt.Sprintf("/opds/v2/convert/%d/epub3", uid), nil)
+	if e3.Code != http.StatusOK {
+		t.Fatalf("convert epub3: code = %d, body: %s", e3.Code, e3.Body.String())
 	}
-	if w := fs.doBasic(http.MethodGet, fmt.Sprintf("/opds/v2/convert/%d/mobi", uid), nil); w.Code != http.StatusNotFound {
-		t.Errorf("failing converter: code = %d, want 404", w.Code)
+	if ct := e3.Header().Get("Content-Type"); !strings.Contains(ct, "epub") {
+		t.Errorf("epub3 content-type = %q", ct)
+	}
+	if !bytes.HasPrefix(e3.Body.Bytes(), []byte("PK\x03\x04")) {
+		t.Error("epub3 output is not a zip container")
+	}
+	if cd := e3.Header().Get("Content-Disposition"); !strings.Contains(cd, ".epub3") {
+		t.Errorf("epub3 content-disposition = %q", cd)
+	}
+	kfx := fs.doBasic(http.MethodGet, fmt.Sprintf("/opds/v2/convert/%d/kfx", uid), nil)
+	if kfx.Code != http.StatusOK {
+		t.Fatalf("convert kfx: code = %d, body: %s", kfx.Code, kfx.Body.String())
+	}
+	if ct := kfx.Header().Get("Content-Type"); !strings.Contains(ct, "kfx") {
+		t.Errorf("kfx content-type = %q", ct)
+	}
+	if kfx.Body.Len() == 0 {
+		t.Error("kfx output is empty")
+	}
+	if cd := kfx.Header().Get("Content-Disposition"); !strings.Contains(cd, ".kfx") {
+		t.Errorf("kfx content-disposition = %q", cd)
 	}
 }
 
@@ -474,8 +477,8 @@ func TestFullServerAdminFlow(t *testing.T) {
 		} `json:"items"`
 	}
 	fs.decode(fs.getAs("/api/admin/settings", cookie), &list)
-	if len(list.Items) != 52 {
-		t.Fatalf("settings = %d, want 52", len(list.Items))
+	if len(list.Items) != 50 {
+		t.Fatalf("settings = %d, want 50", len(list.Items))
 	}
 	restart := 0
 	seen := map[string]bool{}
@@ -488,7 +491,7 @@ func TestFullServerAdminFlow(t *testing.T) {
 	if restart != 20 {
 		t.Errorf("restart settings = %d, want 20", restart)
 	}
-	for _, key := range []string{"GOSOPDS_TITLE", "GOSOPDS_AUTH", "GOSOPDS_FB2TOEPUB", "GOSOPDS_SCAN_WATCH_INTERVAL", "GOSOPDS_PROXY", "GOSOPDS_TELEBOT_ENABLE", "GOSOPDS_TELEBOT_API_TOKEN", "GOSOPDS_TELEBOT_BOOKSPERPAGE", "GOSOPDS_TORRENT_MAGNET", "GOSOPDS_TORRENT_TORRENT", "GOSOPDS_TORRENT_PRUNE", "GOSOPDS_TORRENT_DIR", "GOSOPDS_BOOKTRACKER_ENABLE", "GOSOPDS_BOOKTRACKER_URL", "GOSOPDS_BOOKTRACKER_INTERVAL", "GOSOPDS_BOOKTRACKER_AUTOAPPLY", "GOSOPDS_BOOKTRACKER_NOTIFY"} {
+	for _, key := range []string{"GOSOPDS_TITLE", "GOSOPDS_AUTH", "GOSOPDS_SCAN_WATCH_INTERVAL", "GOSOPDS_PROXY", "GOSOPDS_TELEBOT_ENABLE", "GOSOPDS_TELEBOT_API_TOKEN", "GOSOPDS_TELEBOT_BOOKSPERPAGE", "GOSOPDS_TORRENT_MAGNET", "GOSOPDS_TORRENT_TORRENT", "GOSOPDS_TORRENT_PRUNE", "GOSOPDS_TORRENT_DIR", "GOSOPDS_BOOKTRACKER_ENABLE", "GOSOPDS_BOOKTRACKER_URL", "GOSOPDS_BOOKTRACKER_INTERVAL", "GOSOPDS_BOOKTRACKER_AUTOAPPLY", "GOSOPDS_BOOKTRACKER_NOTIFY"} {
 		if !seen[key] {
 			t.Errorf("setting %s missing", key)
 		}

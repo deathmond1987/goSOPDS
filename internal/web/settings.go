@@ -14,13 +14,11 @@ import (
 var appVersion = version.Value
 
 type webSettings struct {
-	title         string
-	subtitle      string
-	maxItems      int
-	splitItems    int
-	doublesHide   bool
-	fb2toepubPath string
-	fb2tomobiPath string
+	title       string
+	subtitle    string
+	maxItems    int
+	splitItems  int
+	doublesHide bool
 }
 
 func loadWebSettings(st *store.Store) webSettings {
@@ -52,8 +50,6 @@ func loadWebSettings(st *store.Store) webSettings {
 		num("GOSOPDS_MAXITEMS", &s.maxItems)
 		num("GOSOPDS_SPLITITEMS", &s.splitItems)
 		boolean("GOSOPDS_DOUBLES_HIDE", &s.doublesHide)
-		str("GOSOPDS_FB2TOEPUB", &s.fb2toepubPath)
-		str("GOSOPDS_FB2TOMOBI", &s.fb2tomobiPath)
 		return nil
 	})
 	return s
@@ -97,4 +93,4 @@ var scriptMenu = []scriptEntry{
 	{0, "Показать все"},
 }
 
-var nozipFormats = []string{"epub", "mobi"}
+var nozipFormats = []string{"epub"}

@@ -270,7 +270,6 @@ func formatMimeType(ext string) string {
 	mimes := map[string]string{
 		"fb2":  "application/x-fictionbook+xml",
 		"epub": "application/epub+zip",
-		"mobi": "application/x-mobipocket-ebook",
 		"pdf":  "application/pdf",
 		"txt":  "text/plain",
 		"rtf":  "application/rtf",

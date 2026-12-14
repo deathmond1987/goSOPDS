@@ -10,8 +10,6 @@ import (
 	"net/url"
 	"path"
 	"strings"
-
-	"gosopds/internal/bookmeta"
 )
 
 func openZip(data []byte) (*zip.Reader, error) {
@@ -365,16 +363,4 @@ func epubCover(data []byte) ([]byte, error) {
 		}
 	}
 	return nil, nil
-}
-
-func mobiCover(data []byte) ([]byte, error) {
-	mf, err := bookmeta.OpenMobi(data)
-	if err != nil {
-		return nil, nil
-	}
-	c, err := mf.Cover()
-	if err != nil {
-		return nil, nil
-	}
-	return c, nil
 }

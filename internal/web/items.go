@@ -23,11 +23,12 @@ type seriesRef struct {
 }
 
 type bookLinks struct {
-	Download0   string `json:"download0"`
-	Download1   string `json:"download1,omitempty"`
-	ConvertEPUB string `json:"convert_epub,omitempty"`
-	ConvertMOBI string `json:"convert_mobi,omitempty"`
-	ViewHTML    string `json:"viewhtml"`
+	Download0    string `json:"download0"`
+	Download1    string `json:"download1,omitempty"`
+	ConvertEPUB  string `json:"convert_epub,omitempty"`
+	ConvertEPUB3 string `json:"convert_epub3,omitempty"`
+	ConvertKFX   string `json:"convert_kfx,omitempty"`
+	ViewHTML     string `json:"viewhtml"`
 }
 
 type bookItem struct {
@@ -79,11 +80,10 @@ func genreRec(tx *bolt.Tx, slug string) (store.GenreRec, bool) {
 }
 
 func isNozip(ext string) bool {
-	e := strings.ToLower(ext)
-	return e == "epub" || e == "mobi"
+	return strings.ToLower(ext) == "epub"
 }
 
-func (s *Server) makeItem(tx *bolt.Tx, b store.Book, set webSettings) bookItem {
+func (s *Server) makeItem(tx *bolt.Tx, b store.Book) bookItem {
 	it := bookItem{
 		UID: b.UID, Title: b.Title, LangCode: b.LangCode, Docdate: b.Docdate,
 		Filesize: b.Filesize, Ext: b.Ext, Filename: b.Filename, Path: b.Path,
@@ -110,12 +110,10 @@ func (s *Server) makeItem(tx *bolt.Tx, b store.Book, set webSettings) bookItem {
 			it.Links.Download1 = fmt.Sprintf("/opds/v2/download/%d/1/", b.UID)
 		}
 		it.Links.ViewHTML = fmt.Sprintf("/opds/view_html/%d/", b.UID)
-		ext := strings.ToLower(b.Ext)
-		if ext == "fb2" && set.fb2toepubPath != "" {
+		if strings.EqualFold(b.Ext, "fb2") {
 			it.Links.ConvertEPUB = fmt.Sprintf("/opds/v2/convert/%d/epub/", b.UID)
-		}
-		if ext == "fb2" && set.fb2tomobiPath != "" {
-			it.Links.ConvertMOBI = fmt.Sprintf("/opds/v2/convert/%d/mobi/", b.UID)
+			it.Links.ConvertEPUB3 = fmt.Sprintf("/opds/v2/convert/%d/epub3/", b.UID)
+			it.Links.ConvertKFX = fmt.Sprintf("/opds/v2/convert/%d/kfx/", b.UID)
 		}
 	}
 	return it

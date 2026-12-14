@@ -354,7 +354,7 @@ func TestCatalogsFeed(t *testing.T) {
 	if len(eb.Category) != 1 || eb.Category[0].Term != "Классика" {
 		t.Fatalf("b:1 category = %+v", eb.Category)
 	}
-	var acq0, acq1 string
+	var acq0, acq1, convEpub, convEPUB3, convKFX string
 	for _, l := range eb.Link {
 		if l.Rel == relAcqOpenAccess && l.Href == "/opds/v2/download/1/0/" {
 			acq0 = l.Type
@@ -362,9 +362,18 @@ func TestCatalogsFeed(t *testing.T) {
 		if l.Rel == relAcqOpenAccess && l.Href == "/opds/v2/download/1/1/" {
 			acq1 = l.Type
 		}
-		if strings.Contains(l.Href, "/opds/v2/convert/") {
-			t.Fatalf("convert link announced without converter config: %+v", l)
+		if l.Href == "/opds/v2/convert/1/epub/" {
+			convEpub = l.Type
 		}
+		if l.Href == "/opds/v2/convert/1/epub3/" {
+			convEPUB3 = l.Type
+		}
+		if l.Href == "/opds/v2/convert/1/kfx/" {
+			convKFX = l.Type
+		}
+	}
+	if convEpub != mimeEPUB || convEPUB3 != mimeEPUB || convKFX != mimeKFX {
+		t.Fatalf("convert links = %q / %q / %q", convEpub, convEPUB3, convKFX)
 	}
 	if acq0 != "application/fb2+xml" || acq1 != "application/fb2+zip" {
 		t.Fatalf("acquisition links = %q / %q", acq0, acq1)

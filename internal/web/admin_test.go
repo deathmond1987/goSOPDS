@@ -259,32 +259,6 @@ func TestParseBoolSettingLenient(t *testing.T) {
 	}
 }
 
-func TestSeedConverterSettings(t *testing.T) {
-	st, _ := seedStore(t)
-	SeedConverterSettings(st)
-	if _, ok := settingValue(st, "GOSOPDS_FB2TOEPUB"); ok {
-		t.Fatal("seeded without env")
-	}
-	t.Setenv("GOSOPDS_FB2TOEPUB", "/opt/convert/fb2c/fb2epub")
-	SeedConverterSettings(st)
-	if v, ok := settingValue(st, "GOSOPDS_FB2TOEPUB"); !ok || v != "/opt/convert/fb2c/fb2epub" {
-		t.Fatalf("epub seed = %q, ok = %v", v, ok)
-	}
-	if _, ok := settingValue(st, "GOSOPDS_FB2TOMOBI"); ok {
-		t.Fatal("mobi seeded without env")
-	}
-	t.Setenv("GOSOPDS_FB2TOMOBI", "/opt/convert/fb2c/fb2mobi")
-	SeedConverterSettings(st)
-	if v, ok := settingValue(st, "GOSOPDS_FB2TOMOBI"); !ok || v != "/opt/convert/fb2c/fb2mobi" {
-		t.Fatalf("mobi seed = %q, ok = %v", v, ok)
-	}
-	t.Setenv("GOSOPDS_FB2TOEPUB", "/other/conv")
-	SeedConverterSettings(st)
-	if v, _ := settingValue(st, "GOSOPDS_FB2TOEPUB"); v != "/opt/convert/fb2c/fb2epub" {
-		t.Fatalf("existing setting overwritten = %q", v)
-	}
-}
-
 type adminBooksResp struct {
 	Searchtype string `json:"searchtype"`
 	Page       int    `json:"page"`

@@ -38,8 +38,6 @@ type infoResponse struct {
 	MaxItems    int           `json:"maxitems"`
 	SplitItems  int           `json:"splititems"`
 	DoublesHide bool          `json:"doubles_hide"`
-	Fb2toepub   bool          `json:"fb2toepub"`
-	Fb2tomobi   bool          `json:"fb2tomobi"`
 	Nozip       []string      `json:"nozip"`
 	Scripts     []scriptEntry `json:"scripts"`
 	Stats       infoStats     `json:"stats"`
@@ -52,7 +50,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		Title: set.title, Subtitle: set.subtitle, Version: version.Value,
 		Auth:     auth.AuthEnabled(s.st),
 		MaxItems: set.maxItems, SplitItems: set.splitItems, DoublesHide: set.doublesHide,
-		Fb2toepub: set.fb2toepubPath != "", Fb2tomobi: set.fb2tomobiPath != "", Nozip: nozipFormats,
+		Nozip:   nozipFormats,
 		Scripts: scriptMenu,
 	}
 	var pick store.Book

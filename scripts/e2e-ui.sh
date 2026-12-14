@@ -7,7 +7,6 @@ PORT=${E2E_PORT:-8080}
 BASE=http://127.0.0.1:$PORT
 E2E_USER=${E2E_USER:-admin}
 E2E_PASS=${E2E_PASS:-secret123}
-JAR=/tmp/e2e-ui.jar
 WANT_BOOKS=${E2E_WANT_BOOKS:-5}
 
 export GOSOPDS_DATA_DIR=$DATA
@@ -21,8 +20,6 @@ export GOSOPDS_SCAN_WATCH=false
 export GOSOPDS_SCAN_WORKERS=2
 export GOSOPDS_TORRENT_MAGNET=
 export GOSOPDS_BOOKTRACKER_ENABLE=false
-export GOSOPDS_FB2TOEPUB=/usr/local/bin/fb2toepub.sh
-export GOSOPDS_FB2TOMOBI=/usr/local/bin/fb2tomobi.sh
 export E2E_BASE=$BASE
 export E2E_USER=$E2E_USER
 export E2E_PASS=$E2E_PASS
@@ -85,22 +82,6 @@ stop_serve
 
 printf '== serve after scan ==\n'
 start_serve
-
-printf '== converters ==\n'
-rm -f "$JAR"
-login=$(code -c "$JAR" -X POST -H 'Content-Type: application/json' \
-	-d "{\"username\":\"$E2E_USER\",\"password\":\"$E2E_PASS\"}" "$BASE/api/login")
-[ "$login" = "200" ] || {
-	echo "login failed: $login"
-	exit 1
-}
-for pair in "GOSOPDS_FB2TOEPUB:/usr/local/bin/fb2toepub.sh" "GOSOPDS_FB2TOMOBI:/usr/local/bin/fb2tomobi.sh"; do
-	key=${pair%%:*}
-	path=${pair#*:}
-	code -b "$JAR" -X PUT -H 'Content-Type: application/json' \
-		-d "{\"key\":\"$key\",\"value\":\"$path\"}" "$BASE/api/admin/settings" >/dev/null
-done
-printf 'converters configured\n'
 
 printf '== playwright ==\n'
 cd /app/web/e2e

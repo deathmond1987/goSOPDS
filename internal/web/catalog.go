@@ -151,7 +151,7 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.st.View(func(tx *bolt.Tx) error {
 		for _, b := range pageBooks {
-			resp.Books = append(resp.Books, s.makeItem(tx, b, set))
+			resp.Books = append(resp.Books, s.makeItem(tx, b))
 		}
 		return nil
 	})

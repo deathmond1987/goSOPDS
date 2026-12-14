@@ -12,7 +12,7 @@ import (
 
 func AnnotationExt(ext string) bool {
 	switch strings.ToLower(ext) {
-	case "fb2", "fb2.zip", "epub", "mobi", "zip", "pdf", "djvu", "doc", "docx", "rtf", "txt", "xml":
+	case "fb2", "fb2.zip", "epub", "zip", "pdf", "djvu", "doc", "docx", "rtf", "txt", "xml":
 		return true
 	}
 	return false

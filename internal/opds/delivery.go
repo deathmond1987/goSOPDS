@@ -7,13 +7,13 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
 
+	"gosopds/internal/converter"
 	"gosopds/internal/covers"
 	"gosopds/internal/store"
 )
@@ -22,11 +22,11 @@ const (
 	mimeFB2    = "application/fb2+xml"
 	mimeFB2Zip = "application/fb2+zip"
 	mimeEPUB   = "application/epub+zip"
-	mimeMOBI   = "application/x-mobipocket-ebook"
+	mimeKFX    = "application/vnd.amazon.kfx"
 	mimeZIP    = "application/zip"
 )
 
-var nozipFormats = map[string]bool{"epub": true, "mobi": true}
+var nozipFormats = map[string]bool{"epub": true}
 
 const maxConcurrentConverts = 2
 
@@ -90,10 +90,10 @@ func mimeFor(ext string) string {
 		return "application/xml"
 	case "fb2":
 		return mimeFB2
-	case "epub":
+	case "epub", "epub3":
 		return mimeEPUB
-	case "mobi":
-		return mimeMOBI
+	case "kfx":
+		return mimeKFX
 	case "zip":
 		return mimeZIP
 	case "pdf":
@@ -120,18 +120,14 @@ func zipMimeFor(mime string) string {
 
 type deliverySettings struct {
 	titleAsFilename bool
-	fb2toepub       string
-	fb2tomobi       string
 }
 
 func loadDeliverySettings(st *store.Store) deliverySettings {
 	ds := deliverySettings{titleAsFilename: true}
-	vals := settingValues(st, "GOSOPDS_TITLE_AS_FILENAME", "GOSOPDS_FB2TOEPUB", "GOSOPDS_FB2TOMOBI")
+	vals := settingValues(st, "GOSOPDS_TITLE_AS_FILENAME")
 	if v, ok := vals["GOSOPDS_TITLE_AS_FILENAME"]; ok && v != "" {
 		ds.titleAsFilename = !(v == "0" || strings.EqualFold(v, "false") || strings.EqualFold(v, "no") || strings.EqualFold(v, "off"))
 	}
-	ds.fb2toepub = vals["GOSOPDS_FB2TOEPUB"]
-	ds.fb2tomobi = vals["GOSOPDS_FB2TOMOBI"]
 	return ds
 }
 
@@ -309,7 +305,7 @@ func (s *Server) downloadHandler(w http.ResponseWriter, r *http.Request, uid uin
 }
 
 func (s *Server) convertHandler(w http.ResponseWriter, r *http.Request, uid uint64, ctype string) {
-	if ctype != "epub" && ctype != "mobi" {
+	if ctype != "epub" && ctype != "epub3" && ctype != "kfx" {
 		http.NotFound(w, r)
 		return
 	}
@@ -324,14 +320,6 @@ func (s *Server) convertHandler(w http.ResponseWriter, r *http.Request, uid uint
 	}
 	s.noteShelf(r, uid)
 	ds := loadDeliverySettings(s.st)
-	converter := ds.fb2toepub
-	if ctype == "mobi" {
-		converter = ds.fb2tomobi
-	}
-	if converter == "" {
-		http.NotFound(w, r)
-		return
-	}
 	if s.convSem != nil {
 		select {
 		case s.convSem <- struct{}{}:
@@ -353,7 +341,7 @@ func (s *Server) convertHandler(w http.ResponseWriter, r *http.Request, uid uint
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	out, err := os.CreateTemp(s.cfg.TempDir, "sopds-conv-*")
+	out, err := os.CreateTemp(s.cfg.TempDir, "sopds-conv-*."+ctype)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -363,10 +351,14 @@ func (s *Server) convertHandler(w http.ResponseWriter, r *http.Request, uid uint
 	defer os.Remove(outName)
 	ctx, cancel := context.WithTimeout(r.Context(), convertTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, converter, srcPath, outName)
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-	if err := cmd.Run(); err != nil {
+	format := converter.FormatEPUB
+	switch ctype {
+	case "epub3":
+		format = converter.FormatEPUB3
+	case "kfx":
+		format = converter.FormatKFX
+	}
+	if err := s.conv.Convert(ctx, srcPath, outName, format); err != nil {
 		http.NotFound(w, r)
 		return
 	}
