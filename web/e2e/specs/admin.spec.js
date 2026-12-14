@@ -209,10 +209,28 @@ test('правка книги: модал открывается без прок
   expect(box).not.toBeNull()
   expect(box.y).toBeGreaterThanOrEqual(0)
   expect(box.y + box.height).toBeLessThanOrEqual(420)
-  await dlg.locator('input[type="text"]').first().fill('Модалка-правка')
-  await dlg.getByRole('button', { name: 'Сохранить' }).click()
-  await expect(dlg).toBeHidden()
-  await expect(page.locator('table.grid')).toContainText('Модалка-правка')
+  const title = dlg.locator('input.title')
+  const original = await title.inputValue()
+  let renamed = false
+  try {
+    await title.fill('Модалка-правка')
+    await dlg.getByRole('button', { name: 'Сохранить' }).click()
+    await expect(dlg).toBeHidden()
+    await expect(page.locator('table.grid')).toContainText('Модалка-правка')
+    renamed = true
+  } finally {
+    // Заголовок книги читают другие спеки (поиск «Марс», facets «МАР»,
+    // обложка книги без Cover), поэтому возвращаем исходное значение —
+    // иначе этот тест ломает все последующие.
+    if (renamed) {
+      const row = page.locator('table.grid tbody tr').filter({ hasText: 'Модалка-правка' })
+      await row.getByRole('button', { name: 'Правка' }).click()
+      await expect(dlg).toBeVisible()
+      await dlg.locator('input.title').fill(original)
+      await dlg.getByRole('button', { name: 'Сохранить' }).click()
+      await expect(dlg).toBeHidden()
+    }
+  }
 })
 
 test('правка книги: Esc и клик по фону закрывают окно без сохранения', async ({ page }) => {
