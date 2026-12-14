@@ -28,6 +28,7 @@ type Config struct {
 	CoverThumbSize            int
 	CoverQuality              int
 	ScanWorkers               int
+	ScanScheduled             bool
 	ScanShedMin               string
 	ScanShedHour              string
 	ScanShedDay               string
@@ -127,6 +128,7 @@ func Load() Config {
 		CoverThumbSize:            thumb,
 		CoverQuality:              quality,
 		ScanWorkers:               workers,
+		ScanScheduled:             envBool("GOSOPDS_SCAN_SCHEDULED", false),
 		ScanShedMin:               envOr("GOSOPDS_SCAN_SHED_MIN", "0"),
 		ScanShedHour:              envOr("GOSOPDS_SCAN_SHED_HOUR", "03"),
 		ScanShedDay:               envOr("GOSOPDS_SCAN_SHED_DAY", "10"),

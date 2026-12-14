@@ -534,8 +534,8 @@ func TestAdminUsers(t *testing.T) {
 func TestScanShedSettingsRegistryAndOverrides(t *testing.T) {
 	st, _ := seedStore(t)
 	for _, k := range []string{
-		"GOSOPDS_SCAN_SHED_MIN", "GOSOPDS_SCAN_SHED_HOUR", "GOSOPDS_SCAN_SHED_DAY",
-		"GOSOPDS_SCAN_SHED_DOW", "GOSOPDS_SCAN_START_DIRECTLY",
+		"GOSOPDS_SCAN_SCHEDULED", "GOSOPDS_SCAN_SHED_MIN", "GOSOPDS_SCAN_SHED_HOUR",
+		"GOSOPDS_SCAN_SHED_DAY", "GOSOPDS_SCAN_SHED_DOW", "GOSOPDS_SCAN_START_DIRECTLY",
 	} {
 		d, ok := settings.DefByKey(k)
 		if !ok || !d.Restart {
@@ -548,6 +548,7 @@ func TestScanShedSettingsRegistryAndOverrides(t *testing.T) {
 			return err
 		}
 		vals := map[string]string{
+			"GOSOPDS_SCAN_SCHEDULED":      "true",
 			"GOSOPDS_SCAN_SHED_MIN":       "*/7",
 			"GOSOPDS_SCAN_SHED_HOUR":      "4",
 			"GOSOPDS_SCAN_SHED_DAY":       "1",
@@ -566,7 +567,7 @@ func TestScanShedSettingsRegistryAndOverrides(t *testing.T) {
 	}
 	var cfg config.Config
 	ApplyConfigOverrides(&cfg, st)
-	if cfg.ScanShedMin != "*/7" || cfg.ScanShedHour != "4" || cfg.ScanShedDay != "1" || cfg.ScanShedDow != "mon" || !cfg.ScanStartDirectly {
+	if cfg.ScanShedMin != "*/7" || cfg.ScanShedHour != "4" || cfg.ScanShedDay != "1" || cfg.ScanShedDow != "mon" || !cfg.ScanStartDirectly || !cfg.ScanScheduled {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 }

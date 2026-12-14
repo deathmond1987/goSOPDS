@@ -43,6 +43,7 @@ var Registry = []Def{
 	{Key: "GOSOPDS_SCAN_WORKERS", Default: "0", Type: "int", Desc: "Потоки скана (0 — число CPU)", Restart: true},
 	{Key: "GOSOPDS_COVER_THUMB_SIZE", Default: "300", Type: "int", Desc: "Сторона превью обложки, px", Restart: true},
 	{Key: "GOSOPDS_COVER_QUALITY", Default: "75", Type: "int", Desc: "Качество JPEG превью (1–100)", Restart: true},
+	{Key: "GOSOPDS_SCAN_SCHEDULED", Default: "false", Type: "bool", Desc: "Плановый cron-скан библиотеки (false — скан только на старте, по watch и после torrent-синка)", Restart: true},
 	{Key: "GOSOPDS_SCAN_SHED_MIN", Default: "0", Type: "string", Desc: "Cron-минута планового скана", Restart: true},
 	{Key: "GOSOPDS_SCAN_SHED_HOUR", Default: "03", Type: "string", Desc: "Cron-час планового скана", Restart: true},
 	{Key: "GOSOPDS_SCAN_SHED_DAY", Default: "10", Type: "string", Desc: "Cron-день месяца планового скана", Restart: true},

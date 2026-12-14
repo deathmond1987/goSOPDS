@@ -235,28 +235,25 @@ func Run(ctx context.Context, args []string) error {
 		})
 	}
 	spec := scanCronSpec(cfg)
-	c := cron.New()
-	if _, err := c.AddFunc(spec, func() { runScan("cron") }); err != nil {
-		log.Error("scheduler disabled: bad spec", "spec", spec, "error", err)
-	} else {
-		if _, err := c.AddFunc("@daily", func() {
-			n, err := auth.PurgeSessions(st)
-			if err != nil {
-				log.Warn("session purge failed", "error", err)
-			} else if n > 0 {
-				log.Info("purged expired sessions", "count", n)
-			}
-		}); err != nil {
-			log.Error("session purge job rejected", "error", err)
+	c := newScheduler(cfg, func() {
+		n, err := auth.PurgeSessions(st)
+		if err != nil {
+			log.Warn("session purge failed", "error", err)
+		} else if n > 0 {
+			log.Info("purged expired sessions", "count", n)
 		}
-		c.Start()
-		stopped := make(chan struct{})
-		cronStop = func() { close(stopped) }
-		bg.start(func() {
-			<-stopped
-			<-c.Stop().Done()
-		})
+	}, func() { runScan("cron") }, log)
+	c.Start()
+	stopped := make(chan struct{})
+	cronStop = func() { close(stopped) }
+	bg.start(func() {
+		<-stopped
+		<-c.Stop().Done()
+	})
+	if cfg.ScanScheduled {
 		log.Info("scan scheduler started", "spec", spec)
+	} else {
+		log.Info("scheduled scan disabled: GOSOPDS_SCAN_SCHEDULED=false, cron keeps session purge only")
 	}
 	if cfg.TelebotEnable {
 		botDone := bot.Start(bg.ctx, st, cv, cfg)
@@ -312,6 +309,19 @@ func Run(ctx context.Context, args []string) error {
 
 func scanCronSpec(cfg config.Config) string {
 	return fmt.Sprintf("%s %s %s * %s", cfg.ScanShedMin, cfg.ScanShedHour, cfg.ScanShedDay, cfg.ScanShedDow)
+}
+
+func newScheduler(cfg config.Config, purge func(), runScan func(), log *slog.Logger) *cron.Cron {
+	c := cron.New()
+	if cfg.ScanScheduled {
+		if _, err := c.AddFunc(scanCronSpec(cfg), runScan); err != nil {
+			log.Error("scheduled scan disabled: bad spec", "spec", scanCronSpec(cfg), "error", err)
+		}
+	}
+	if _, err := c.AddFunc("@daily", purge); err != nil {
+		log.Error("session purge job rejected", "error", err)
+	}
+	return c
 }
 
 func healthz(st *store.Store) http.HandlerFunc {

@@ -30,6 +30,16 @@ func TestEnvBoolGarbageKeepsDefault(t *testing.T) {
 	}
 }
 
+func TestLoadScanScheduledDefaultOff(t *testing.T) {
+	if (Load()).ScanScheduled {
+		t.Fatal("GOSOPDS_SCAN_SCHEDULED must default to false")
+	}
+	t.Setenv("GOSOPDS_SCAN_SCHEDULED", "true")
+	if !(Load()).ScanScheduled {
+		t.Fatal("GOSOPDS_SCAN_SCHEDULED=true must enable the scheduled scan")
+	}
+}
+
 func TestLoadBoolEnvLenient(t *testing.T) {
 	t.Setenv("GOSOPDS_TELEBOT_ENABLE", "no")
 	if (Load()).TelebotEnable {

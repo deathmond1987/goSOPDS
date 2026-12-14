@@ -237,6 +237,8 @@ func ApplyConfigOverrides(cfg *config.Config, st *store.Store) {
 				if n, ok := parseIntSetting(v); ok && n >= 1 && n <= 100 {
 					cfg.CoverQuality = n
 				}
+			case "GOSOPDS_SCAN_SCHEDULED":
+				cfg.ScanScheduled = parseBoolSetting(d.Key, v, cfg.ScanScheduled)
 			case "GOSOPDS_SCAN_SHED_MIN":
 				cfg.ScanShedMin = v
 			case "GOSOPDS_SCAN_SHED_HOUR":

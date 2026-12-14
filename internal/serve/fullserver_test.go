@@ -474,8 +474,8 @@ func TestFullServerAdminFlow(t *testing.T) {
 		} `json:"items"`
 	}
 	fs.decode(fs.getAs("/api/admin/settings", cookie), &list)
-	if len(list.Items) != 51 {
-		t.Fatalf("settings = %d, want 51", len(list.Items))
+	if len(list.Items) != 52 {
+		t.Fatalf("settings = %d, want 52", len(list.Items))
 	}
 	restart := 0
 	seen := map[string]bool{}
@@ -485,8 +485,8 @@ func TestFullServerAdminFlow(t *testing.T) {
 			restart++
 		}
 	}
-	if restart != 19 {
-		t.Errorf("restart settings = %d, want 19", restart)
+	if restart != 20 {
+		t.Errorf("restart settings = %d, want 20", restart)
 	}
 	for _, key := range []string{"GOSOPDS_TITLE", "GOSOPDS_AUTH", "GOSOPDS_FB2TOEPUB", "GOSOPDS_SCAN_WATCH_INTERVAL", "GOSOPDS_PROXY", "GOSOPDS_TELEBOT_ENABLE", "GOSOPDS_TELEBOT_API_TOKEN", "GOSOPDS_TELEBOT_BOOKSPERPAGE", "GOSOPDS_TORRENT_MAGNET", "GOSOPDS_TORRENT_TORRENT", "GOSOPDS_TORRENT_PRUNE", "GOSOPDS_TORRENT_DIR", "GOSOPDS_BOOKTRACKER_ENABLE", "GOSOPDS_BOOKTRACKER_URL", "GOSOPDS_BOOKTRACKER_INTERVAL", "GOSOPDS_BOOKTRACKER_AUTOAPPLY", "GOSOPDS_BOOKTRACKER_NOTIFY"} {
 		if !seen[key] {
