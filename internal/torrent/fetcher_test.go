@@ -185,11 +185,55 @@ func TestFetcherSequentialDelta(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(lib, "a.fb2"), a, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(seedData, "Pack"), 0o755); err != nil {
-		t.Fatal(err)
+
+	tpath := startTestSwarm(t, tmp, seedData, files, contents)
+
+	f := NewAnacrolixFetcher(discardLogger())
+	t.Cleanup(f.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	m, err := f.Fetch(ctx, FetchRequest{TorrentPath: tpath, StagingDir: staging, LibraryRoot: lib})
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
 	}
-	for _, p := range []string{"Pack/a.fb2", "Pack/b.fb2"} {
-		if err := os.WriteFile(filepath.Join(seedData, p), contents[p], 0o644); err != nil {
+	if !m.Placed {
+		t.Fatal("Placed = false")
+	}
+	if f.sess != nil {
+		t.Fatal("session must not stay cached after files were placed")
+	}
+	got, err := os.ReadFile(filepath.Join(lib, "b.fb2"))
+	if err != nil {
+		t.Fatalf("read b.fb2: %v", err)
+	}
+	if !bytes.Equal(got, b) {
+		t.Fatal("b.fb2 content mismatch")
+	}
+	var remain int
+	piecesDir := filepath.Join(staging, m.InfoHash, "pieces")
+	_ = filepath.WalkDir(piecesDir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			remain++
+		}
+		return nil
+	})
+	if remain != 0 {
+		t.Fatalf("pieces left in store after placement: %d", remain)
+	}
+}
+
+// startTestSwarm поднимает локальный трекер и сеющую раздачу: трекер отвечает
+// списком пиров, сид отдаёт данные из seedData. Возвращает путь к .torrent с
+// announce, указывающим на трекер.
+func startTestSwarm(t *testing.T, dir, seedData string, files []TorrentFile, contents map[string][]byte) string {
+	t.Helper()
+	for p := range contents {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(seedData, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for p, data := range contents {
+		if err := os.WriteFile(filepath.Join(seedData, p), data, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -228,7 +272,7 @@ func TestFetcherSequentialDelta(t *testing.T) {
 	go func() { _ = trackerSrv.Serve(trackerLn) }()
 	t.Cleanup(func() { _ = trackerSrv.Close() })
 	announce := "http://" + trackerLn.Addr().String() + "/announce"
-	tpath, _ := buildTestTorrent(t, tmp, announce, files, contents)
+	tpath, _ := buildTestTorrent(t, dir, announce, files, contents)
 
 	seedLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -277,8 +321,57 @@ func TestFetcherSequentialDelta(t *testing.T) {
 	mu.Lock()
 	peers = append(peers, fmt.Sprintf("127.0.0.1:%d", seedPort))
 	mu.Unlock()
+	return tpath
+}
 
-	f := NewAnacrolixFetcher(discardLogger())
+// TestFetcherRedownloadsCorruptStagedPiece — сценарий из прода: на складе лежал
+// piece-файл правильного размера, но с чужим содержимым, а складу верили по
+// размеру. Предпроверка обязана снять такой кусок с хранения до закачки, иначе
+// битые байты уезжают в библиотеку, а проверка после раскладки только
+// констатирует расхождение.
+func TestFetcherRedownloadsCorruptStagedPiece(t *testing.T) {
+	tmp := t.TempDir()
+	lib := filepath.Join(tmp, "lib")
+	staging := filepath.Join(tmp, "staging")
+	seedData := filepath.Join(tmp, "seed")
+	for _, d := range []string{lib, staging, seedData} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := makePattern(40000)
+	b := makePattern(10000)
+	files := []TorrentFile{
+		{Path: "Pack/a.fb2", Size: int64(len(a))},
+		{Path: "Pack/b.fb2", Size: int64(len(b))},
+	}
+	contents := map[string][]byte{"Pack/a.fb2": a, "Pack/b.fb2": b}
+	if err := os.WriteFile(filepath.Join(lib, "a.fb2"), a, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tpath := startTestSwarm(t, tmp, seedData, files, contents)
+
+	mi, err := metainfo.LoadFromFile(tpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	piecesDir := filepath.Join(staging, mi.HashInfoBytes().HexString(), "pieces")
+	// b.fb2 лежит на смещении 40000, то есть начинается с piece 2; piece 3
+	// принадлежит только ему. Кладём на склад файл правильного размера с чужим
+	// содержимым — так выглядит унаследованная портняжка.
+	const pieceLen = 16384
+	tail := pieceLenFor(int64(len(a)+len(b)), pieceLen, 3)
+	if tail <= 0 {
+		t.Fatal("test torrent must have a fourth piece")
+	}
+	corrupt := make([]byte, tail)
+	for i := range corrupt {
+		corrupt[i] = 0xff
+	}
+	writePieceFile(t, piecesDir, 3, corrupt)
+
+	var buf syncLogBuf
+	f := NewAnacrolixFetcher(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(f.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -289,26 +382,30 @@ func TestFetcherSequentialDelta(t *testing.T) {
 	if !m.Placed {
 		t.Fatal("Placed = false")
 	}
-	if f.sess != nil {
-		t.Fatal("session must not stay cached after files were placed")
-	}
 	got, err := os.ReadFile(filepath.Join(lib, "b.fb2"))
 	if err != nil {
 		t.Fatalf("read b.fb2: %v", err)
 	}
 	if !bytes.Equal(got, b) {
-		t.Fatal("b.fb2 content mismatch")
+		t.Fatal("b.fb2 must be re-downloaded and placed correctly")
 	}
-	var remain int
-	piecesDir := filepath.Join(staging, m.InfoHash, "pieces")
-	_ = filepath.WalkDir(piecesDir, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			remain++
+	logs := buf.String()
+	if !strings.Contains(logs, "dropped stale piece") {
+		t.Fatalf("corrupt staged piece was not quarantined, log = %s", logs)
+	}
+	if !strings.Contains(logs, "staged pieces pre-checked") {
+		t.Fatalf("pre-check did not report, log = %s", logs)
+	}
+	if _, err := os.Stat(storeFilePath(piecesDir, 3) + ".bad"); err != nil {
+		t.Fatalf("quarantined piece missing: %v", err)
+	}
+	if len(m.FreshPieces) != m.PieceCount {
+		t.Fatalf("FreshPieces = %d pieces, want %d", len(m.FreshPieces), m.PieceCount)
+	}
+	for p := 2; p < m.PieceCount; p++ {
+		if !m.FreshPieces[p] {
+			t.Fatalf("piece %d of the placed file must be marked proven", p)
 		}
-		return nil
-	})
-	if remain != 0 {
-		t.Fatalf("pieces left in store after placement: %d", remain)
 	}
 }
 

@@ -19,6 +19,7 @@ func newPieceStore(t *testing.T, piecesDir string, pieceLen, total int64) *libSt
 		root:      filepath.Join(filepath.Dir(piecesDir), "lib"),
 		log:       discardLogger(),
 		inStore:   map[int]bool{},
+		fresh:     map[int]bool{},
 		handles:   map[int]*os.File{},
 		pieceLen:  pieceLen,
 		total:     total,

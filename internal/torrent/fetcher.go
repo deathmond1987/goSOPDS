@@ -343,13 +343,24 @@ func (f *anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torren
 	f.log.Info("delta download", "infohash", meta.InfoHash,
 		"changed_files", len(vr.Changed), "missing_bytes", vr.MissingBytes)
 	st.SetHave(vr.Have)
+	layouts := buildLayouts(meta.Files, topDir(meta))
+	order := changedOrder(layouts, vr.Changed)
+	// Склад верит только размеру файла, поэтому куски, унаследованные от прошлых
+	// запусков, хэшируются до раскладки: битые уводятся в .bad и докачиваются
+	// заново, исправные помечаются доказанными. Сделать это нужно до openStorage:
+	// клиент один раз считывает Completion() всех пьес при открытии хранилища и
+	// дальше запрашивает только законченные, а снятые с хранения пьесы обязаны
+	// исчезнуть из склада заранее.
+	st.ScanStore(req.StagingDir, meta.InfoHash, meta.PieceLength, meta.TotalSize)
+	if err := f.precheckStaged(ctx, st, meta, layouts, order); err != nil {
+		return nil, err
+	}
 	if err := sess.openStorage(ctx); err != nil {
 		return nil, fmt.Errorf("torrent: open storage: %w", err)
 	}
 	tfs := t.Files()
-	layouts := buildLayouts(meta.Files, topDir(meta))
-	order := changedOrder(layouts, vr.Changed)
 	piecesDir := filepath.Join(req.StagingDir, meta.InfoHash, "pieces")
+	a := newAssembler(piecesDir, layouts, req.LibraryRoot, meta, f.log)
 	placeOne := func(oi int) error {
 		l := layouts[oi]
 		dst := filepath.Join(req.LibraryRoot, l.Rel)
@@ -357,7 +368,7 @@ func (f *anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torren
 			return err
 		}
 		tmp := dst + ".torrent-tmp"
-		if err := assembleFile(piecesDir, layouts, req.LibraryRoot, meta, l, tmp); err != nil {
+		if err := a.file(l, tmp); err != nil {
 			os.Remove(tmp)
 			return err
 		}
@@ -396,11 +407,15 @@ func (f *anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torren
 				break
 			}
 			tfs[oi].SetPriority(torrent.PiecePriorityNone)
+			before := a.fallbacks
 			if err := placeOne(oi); err != nil {
 				return nil, err
 			}
-			f.log.Info("placed file", "path", layouts[oi].Rel,
-				"progress", fmt.Sprintf("%d/%d", done+1, len(order)))
+			args := []any{"path", layouts[oi].Rel, "progress", fmt.Sprintf("%d/%d", done+1, len(order))}
+			if n := a.fallbacks - before; n > 0 {
+				args = append(args, "from_library", n)
+			}
+			f.log.Info("placed file", args...)
 			done++
 			placed = true
 			markNeeded(order[done:])
@@ -422,8 +437,36 @@ func (f *anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torren
 		case <-ticker.C:
 		}
 	}
+	// Какие пьесы доказаны в этой сессии — для проверки после раскладки:
+	// пересчитывать хэш заново то, что уже сверялось, не нужно.
+	meta.FreshPieces = st.FreshSet(meta.PieceCount)
 	meta.Placed = true
 	return meta, nil
+}
+
+// precheckStaged хэширует складские куски изменённых файлов, хэш которых в этой
+// сессии не доказан. Битые уводятся в .bad и скачиваются заново, исправные
+// помечаются доказанными — тогда проверка после раскладки их не пересчитывает.
+func (f *anacrolixFetcher) precheckStaged(ctx context.Context, st *libStorage, meta *TorrentInfo, layouts []fileLayout, order []int) error {
+	seen := make(map[int]bool)
+	var candidates []int
+	for _, oi := range order {
+		p0, p1 := pieceRangeFor(meta.PieceLength, &layouts[oi])
+		for p := p0; p < p1; p++ {
+			if !seen[p] {
+				seen[p] = true
+				candidates = append(candidates, p)
+			}
+		}
+	}
+	stale, err := checkStalePieces(ctx, st, meta, st.UnprovenPieces(candidates))
+	if err != nil {
+		return err
+	}
+	if stale > 0 {
+		f.log.Warn("staged pieces did not match the torrent, downloading again", "count", stale)
+	}
+	return nil
 }
 
 // quiesce снимает приоритеты со всех файлов, чтобы отменённая закачка не

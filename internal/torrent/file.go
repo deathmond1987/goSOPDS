@@ -23,6 +23,11 @@ type TorrentInfo struct {
 	Files       []TorrentFile
 	Changed     []string
 	Placed      bool
+	// FreshPieces отмечает пьесы, хэш которых доказан в текущей сессии (скачаны
+	// с проверкой или перепроверены на складе). Длина равна PieceCount; пустое
+	// значение означает «ничего не доказано» — тогда проверка после раскладки
+	// хэширует всё как прежде.
+	FreshPieces []bool
 }
 
 func ParseTorrent(data []byte) (*TorrentInfo, error) {

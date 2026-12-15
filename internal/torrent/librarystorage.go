@@ -1,16 +1,20 @@
 package torrent
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha1"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	g "github.com/anacrolix/generics"
 	"github.com/anacrolix/torrent/metainfo"
@@ -29,7 +33,13 @@ type libStorage struct {
 	pieceLen  int64
 	piecesDir string
 	inStore   map[int]bool
-	handles   map[int]*os.File
+	// fresh — пьесы, хэш которых доказан в этой сессии: их байты сверялись с
+	// хэшем из торрента либо при загрузке (MarkComplete), либо при
+	// предпроверке склада (MarkVerified). Пьесы, унаследованные от прошлых
+	// запусков, в этот набор не попадают, пока не проверены: размер файла сам
+	// по себе ничего не доказывает.
+	fresh   map[int]bool
+	handles map[int]*os.File
 }
 
 var _ storage.ClientImpl = (*libStorage)(nil)
@@ -43,6 +53,7 @@ func newLibStorage(stagingDir, root string, log *slog.Logger) *libStorage {
 		root:       root,
 		log:        log,
 		inStore:    map[int]bool{},
+		fresh:      map[int]bool{},
 		handles:    map[int]*os.File{},
 	}
 }
@@ -90,6 +101,210 @@ func (s *libStorage) FreeUnneeded(needed map[int]bool) int {
 		s.log.Info("freed unneeded pieces", "count", freed)
 	}
 	return freed
+}
+
+// MarkVerified помечает пьесу доказанной в этой сессии: её байты сверили с
+// хэшем из торрента в обход загрузки (предпроверка склада).
+func (s *libStorage) MarkVerified(idx int) {
+	s.mu.Lock()
+	s.setFresh(idx)
+	s.mu.Unlock()
+}
+
+// setFresh помечает пьесу доказанной в этой сессии. Вызывается под замком.
+func (s *libStorage) setFresh(idx int) {
+	if s.fresh == nil {
+		s.fresh = map[int]bool{}
+	}
+	s.fresh[idx] = true
+}
+
+// IsFresh сообщает, доказан ли хэш пьесы в этой сессии.
+func (s *libStorage) IsFresh(idx int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fresh[idx]
+}
+
+// FreshSet возвращает набор доказанных пьес длиной numPieces.
+func (s *libStorage) FreshSet(numPieces int) []bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]bool, numPieces)
+	for idx := range s.fresh {
+		if idx >= 0 && idx < numPieces {
+			out[idx] = true
+		}
+	}
+	return out
+}
+
+// UnprovenPieces оставляет в списке только те пьесы, которые лежат на складе,
+// но хэш которых в этой сессии не доказан — кандидаты на предпроверку.
+func (s *libStorage) UnprovenPieces(idxs []int) []int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]int, 0, len(idxs))
+	for _, idx := range idxs {
+		if !s.inStore[idx] || s.fresh[idx] {
+			continue
+		}
+		out = append(out, idx)
+	}
+	return out
+}
+
+// QuarantineStale снимает складской piece-файл с хранения: закрывает хэндл,
+// убирает отметки inStore/fresh и переименовывает файл в .bad, чтобы пьеса
+// была скачана заново вместо того, чтобы уехать в библиотеку битой.
+func (s *libStorage) QuarantineStale(idx int, reason error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if fh, ok := s.handles[idx]; ok {
+		fh.Close()
+		delete(s.handles, idx)
+	}
+	delete(s.fresh, idx)
+	if !s.inStore[idx] {
+		return
+	}
+	delete(s.inStore, idx)
+	path := storeFilePath(s.piecesDir, idx)
+	bad := path + ".bad"
+	if err := os.Rename(path, bad); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.log.Warn("quarantine stale piece failed", "piece", idx, "error", err)
+		return
+	}
+	s.log.Warn("dropped stale piece", "piece", idx, "path", bad, "reason", reason)
+}
+
+// checkStalePieces не верит складу по одному размеру: piece-файлы, унаследованные
+// от прошлых запусков, хэшируются до раскладки. Битые уводятся в .bad и скачиваются
+// заново, исправные помечаются доказанными — тогда verifyPlaced их не пересчитывает.
+// Возвращает число снятых с хранения пьес.
+func checkStalePieces(ctx context.Context, st *libStorage, meta *TorrentInfo, idxs []int) (int, error) {
+	if len(idxs) == 0 || meta.PieceLength <= 0 || len(meta.PieceHashes) == 0 {
+		return 0, nil
+	}
+	st.log.Info("pre-checking staged pieces", "count", len(idxs))
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers > len(idxs) {
+		workers = len(idxs)
+	}
+	chunk := (len(idxs) + workers - 1) / workers
+	step := len(idxs) / 10
+	if step < 64 {
+		step = 64
+	}
+	var done, quarantined atomic.Int64
+	var mu sync.Mutex
+	var firstErr error
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		lo := w * chunk
+		if lo >= len(idxs) {
+			break
+		}
+		hi := min(lo+chunk, len(idxs))
+		wg.Add(1)
+		go func(list []int) {
+			defer wg.Done()
+			scratch := make([]byte, meta.PieceLength)
+			for _, idx := range list {
+				if ctx.Err() != nil {
+					return
+				}
+				ok, err := st.pieceHashOK(idx, meta, scratch)
+				if err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
+					return
+				}
+				if ok {
+					st.MarkVerified(idx)
+				} else {
+					st.QuarantineStale(idx, errors.New("piece content does not match the torrent"))
+					quarantined.Add(1)
+				}
+				if d := done.Add(1); d%int64(step) == 0 || d == int64(len(idxs)) {
+					st.log.Info("pre-checking staged pieces", "done", d, "total", len(idxs),
+						"quarantined", quarantined.Load())
+				}
+			}
+		}(idxs[lo:hi])
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return int(quarantined.Load()), firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return int(quarantined.Load()), err
+	}
+	st.log.Info("staged pieces pre-checked", "checked", len(idxs), "quarantined", quarantined.Load())
+	return int(quarantined.Load()), nil
+}
+
+// pieceHashOK сверяет хэш складского piece-файла с хэшем из торрента.
+// Первый результат — «байты совпали»; второй — неисправимая ошибка чтения, при
+// которой пьесу трогать нельзя. Файла нет или он короче пьесы — это не ошибка,
+// а несовпадение: пьесу надо скачать заново.
+func (s *libStorage) pieceHashOK(idx int, meta *TorrentInfo, scratch []byte) (bool, error) {
+	if idx < 0 || idx*20+20 > len(meta.PieceHashes) {
+		return false, nil
+	}
+	want := pieceLenFor(meta.TotalSize, meta.PieceLength, idx)
+	if int64(len(scratch)) < want {
+		return false, fmt.Errorf("torrent: piece buffer too small")
+	}
+	buf := scratch[:want]
+	f, err := os.Open(storeFilePath(s.piecesDir, idx))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	n, rerr := io.ReadFull(f, buf)
+	_ = f.Close()
+	if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+		s.log.Warn("staged piece is short", "piece", idx, "bytes", n, "want", want)
+		return false, nil
+	}
+	if rerr != nil {
+		return false, rerr
+	}
+	sum := sha1.Sum(buf)
+	return bytes.Equal(sum[:], meta.PieceHashes[idx*20:idx*20+20]), nil
+}
+
+// ScanStore заполняет склад из каталога piece-файлов до открытия хранилища
+// anacrolix. Нужно предпроверке: клиент один раз считывает Completion() всех пьес
+// при openStorage и дальше запрашивает только то, что сочтено законченным, поэтому
+// снятые с хранения piece-файлы обязаны исчезнуть из склада заранее. OpenTorrent
+// пересканирует каталог заново, так что повторное сканирование безопасно.
+func (s *libStorage) ScanStore(stagingDir, infoHash string, pieceLen, total int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Без длины пьесы ожидаемый размер файла не вычислить, а walkStore уводит в
+	// .bad всё, что не совпало бы с ожиданием: при битых метаданных лучше оставить
+	// склад нетронутым, чем переписать его целиком.
+	if pieceLen <= 0 || total <= 0 {
+		return
+	}
+	s.piecesDir = filepath.Join(stagingDir, infoHash, "pieces")
+	s.pieceLen = pieceLen
+	s.total = total
+	if err := os.MkdirAll(s.piecesDir, 0o755); err != nil {
+		return
+	}
+	s.inStore = map[int]bool{}
+	s.walkStore(s.piecesDir)
 }
 
 func (s *libStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, infoHash metainfo.Hash) (storage.TorrentImpl, error) {
@@ -361,6 +576,7 @@ func (p *libPiece) MarkComplete() error {
 		return fmt.Errorf("torrent: piece %d is not fully written", p.idx)
 	}
 	st.inStore[p.idx] = true
+	st.setFresh(p.idx)
 	return nil
 }
 

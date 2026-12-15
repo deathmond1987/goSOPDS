@@ -9,8 +9,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -417,7 +421,7 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 		e.saveState(stateDoc{Status: StatusPlacing, InfoHash: meta.InfoHash, Name: meta.Name,
 			Downloaded: meta.TotalSize, Total: meta.TotalSize})
 		if !meta.Placed {
-			if err := placeChanged(staging, meta, e.cfg.RootLib); err != nil {
+			if err := placeChanged(staging, meta, e.cfg.RootLib, e.log); err != nil {
 				e.saveStateKeepProgress(stateDoc{Status: StatusError, InfoHash: meta.InfoHash, Name: meta.Name, Error: err.Error()})
 				return fmt.Errorf("torrent: place: %w", err)
 			}
@@ -624,12 +628,13 @@ func stripTop(top, p string) string {
 	return strings.TrimPrefix(p, top+"/")
 }
 
-func placeChanged(staging string, meta *TorrentInfo, root string) error {
+func placeChanged(staging string, meta *TorrentInfo, root string, log *slog.Logger) error {
 	if meta.PieceLength <= 0 {
 		return fmt.Errorf("place: bad piece length")
 	}
 	piecesDir := filepath.Join(staging, meta.InfoHash, "pieces")
 	layouts := buildLayouts(meta.Files, topDir(meta))
+	a := newAssembler(piecesDir, layouts, root, meta, log)
 	byRel := make(map[string]int, len(layouts))
 	for i, l := range layouts {
 		byRel[l.Rel] = i
@@ -648,7 +653,7 @@ func placeChanged(staging string, meta *TorrentInfo, root string) error {
 			return err
 		}
 		tmp := dst + ".torrent-tmp"
-		if err := assembleFile(piecesDir, layouts, root, meta, l, tmp); err != nil {
+		if err := a.file(l, tmp); err != nil {
 			os.Remove(tmp)
 			return err
 		}
@@ -660,7 +665,27 @@ func placeChanged(staging string, meta *TorrentInfo, root string) error {
 	return nil
 }
 
-func assembleFile(piecesDir string, layouts []fileLayout, root string, meta *TorrentInfo, l fileLayout, tmp string) (err error) {
+// assembler собирает файл библиотеки из piece-файлов на складе. Если куска на
+// складе нет, его байты дочитываются из библиотеки — это не ошибка, но и не
+// доказательство: такие байты в этой сессии хэшем не сверялись, поэтому
+// счётчик fallbacks виден в логе и учитывается при проверке после раскладки.
+type assembler struct {
+	piecesDir string
+	layouts   []fileLayout
+	root      string
+	meta      *TorrentInfo
+	log       *slog.Logger
+	fallbacks int
+}
+
+func newAssembler(piecesDir string, layouts []fileLayout, root string, meta *TorrentInfo, log *slog.Logger) *assembler {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &assembler{piecesDir: piecesDir, layouts: layouts, root: root, meta: meta, log: log}
+}
+
+func (a *assembler) file(l fileLayout, tmp string) (err error) {
 	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
@@ -670,7 +695,7 @@ func assembleFile(piecesDir string, layouts []fileLayout, root string, meta *Tor
 			err = cerr
 		}
 	}()
-	pl := meta.PieceLength
+	pl := a.meta.PieceLength
 	scratch := make([]byte, pl)
 	p0 := l.Off / pl
 	p1 := (l.Off + l.Length - 1) / pl
@@ -683,7 +708,7 @@ func assembleFile(piecesDir string, layouts []fileLayout, root string, meta *Tor
 		if ovE > l.Off+l.Length {
 			ovE = l.Off + l.Length
 		}
-		if rerr := readPieceBytes(piecesDir, layouts, root, meta.TotalSize, pl, int(p), scratch); rerr != nil {
+		if rerr := a.piece(int(p), scratch); rerr != nil {
 			return rerr
 		}
 		if _, werr := out.WriteAt(scratch[ovS-pStart:ovE-pStart], ovS-l.Off); werr != nil {
@@ -693,13 +718,15 @@ func assembleFile(piecesDir string, layouts []fileLayout, root string, meta *Tor
 	return nil
 }
 
-func readPieceBytes(piecesDir string, layouts []fileLayout, root string, total, pl int64, idx int, buf []byte) error {
-	pLen := pieceLenFor(total, pl, idx)
+func (a *assembler) piece(idx int, buf []byte) error {
+	meta := a.meta
+	pl := meta.PieceLength
+	pLen := pieceLenFor(meta.TotalSize, pl, idx)
 	if int64(len(buf)) < pLen {
 		return fmt.Errorf("place: piece buffer too small")
 	}
 	buf = buf[:pLen]
-	if f, err := os.Open(storeFilePath(piecesDir, idx)); err == nil {
+	if f, err := os.Open(storeFilePath(a.piecesDir, idx)); err == nil {
 		n, rerr := io.ReadFull(f, buf)
 		f.Close()
 		if rerr == nil && n == len(buf) {
@@ -709,14 +736,15 @@ func readPieceBytes(piecesDir string, layouts []fileLayout, root string, total, 
 			return rerr
 		}
 	}
+	a.noteFallback(idx)
 	for i := range buf {
 		buf[i] = 0
 	}
 	gStart := int64(idx) * pl
 	gEnd := gStart + int64(len(buf))
 	covered := int64(0)
-	for i := range layouts {
-		l := &layouts[i]
+	for i := range a.layouts {
+		l := &a.layouts[i]
 		if l.Length <= 0 {
 			continue
 		}
@@ -725,7 +753,7 @@ func readPieceBytes(piecesDir string, layouts []fileLayout, root string, total, 
 			continue
 		}
 		ovS, ovE := max64(gStart, lo), min64(gEnd, hi)
-		f, err := os.Open(filepath.Join(root, l.Rel))
+		f, err := os.Open(filepath.Join(a.root, l.Rel))
 		if err != nil {
 			return err
 		}
@@ -743,6 +771,19 @@ func readPieceBytes(piecesDir string, layouts []fileLayout, root string, total, 
 		return io.ErrUnexpectedEOF
 	}
 	return nil
+}
+
+// noteFallback учит пьесу, дочитанную из библиотеки: первый случай уходит в Warn,
+// остальные — в Debug, чтобы не заваливать лог на больших раздачах.
+func (a *assembler) noteFallback(idx int) {
+	a.fallbacks++
+	switch {
+	case a.fallbacks == 1:
+		a.log.Warn("piece missing in staging, reading from library", "piece", idx,
+			"path", storeFilePath(a.piecesDir, idx))
+	case a.fallbacks <= 8:
+		a.log.Debug("piece missing in staging, reading from library", "piece", idx)
+	}
 }
 
 func verifyPlaced(ctx context.Context, meta *TorrentInfo, root string, log *slog.Logger) error {
@@ -774,29 +815,147 @@ func verifyPlaced(ctx context.Context, meta *TorrentInfo, root string, log *slog
 	if len(hashList) == 0 {
 		return nil
 	}
-	fc := newFileCache(root, 8)
-	defer fc.closeAll()
-	scratch := make([]byte, meta.PieceLength)
-	bad := make([]int, 0, 4)
+	// Пьесы, хэш которых доказан в этой сессии, пересчитывать не нужно: их байты
+	// уже сверялись — при загрузке или на складе. Пересчитываем только остальное.
+	todo := make([]int, 0, len(hashList))
+	proven := 0
 	for _, p := range hashList {
-		if err := ctx.Err(); err != nil {
-			return err
+		if p < len(meta.FreshPieces) && meta.FreshPieces[p] {
+			proven++
+			continue
 		}
-		if !hashPiece(fc, layouts, meta.PieceHashes, p, meta.PieceLength, meta.TotalSize, scratch) {
-			bad = append(bad, p)
-		}
-	}
-	if len(bad) > 0 {
-		if log != nil {
-			log.Error("placed files still mismatch the torrent", "infohash", meta.InfoHash,
-				"pieces", len(bad), "first", bad[0])
-		}
-		return fmt.Errorf("torrent: %d piece(s) mismatch after placement (first: %d)", len(bad), bad[0])
+		todo = append(todo, p)
 	}
 	if log != nil {
-		log.Info("placed files verified", "infohash", meta.InfoHash, "pieces", len(hashList))
+		log.Info("verifying placed files", "pieces", len(hashList), "proven", proven, "to_check", len(todo))
+	}
+	if len(todo) == 0 {
+		return nil
+	}
+	bad, err := hashPlacedPieces(ctx, meta, layouts, todo, root, log)
+	if err != nil {
+		return err
+	}
+	if len(bad) > 0 {
+		files := placedMismatchFiles(layouts, changed, meta.PieceLength, numPieces, bad)
+		if log != nil {
+			log.Error("placed files still mismatch the torrent", "infohash", meta.InfoHash,
+				"pieces", len(bad), "first", bad[0],
+				"bad_pieces", joinInts(bad, 20), "files", joinStrings(files, 10))
+		}
+		return fmt.Errorf("torrent: %d piece(s) mismatch after placement (first: %d, files: %s)",
+			len(bad), bad[0], joinStrings(files, 10))
+	}
+	if log != nil {
+		log.Info("placed files verified", "infohash", meta.InfoHash, "checked", len(todo), "proven", proven)
 	}
 	return nil
+}
+
+// hashPlacedPieces хэширует пьесы изменённых файлов из библиотеки параллельно и
+// с прогрессом в логе: этот проход раньше шёл в один поток и молчал, из-за чего
+// синк выглядел зависшим на 100%.
+func hashPlacedPieces(ctx context.Context, meta *TorrentInfo, layouts []fileLayout, todo []int, root string, log *slog.Logger) ([]int, error) {
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers > len(todo) {
+		workers = len(todo)
+	}
+	chunk := (len(todo) + workers - 1) / workers
+	step := len(todo) / 10
+	if step < 64 {
+		step = 64
+	}
+	var done atomic.Int64
+	var mu sync.Mutex
+	bad := make([]int, 0, 4)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		lo := w * chunk
+		if lo >= len(todo) {
+			break
+		}
+		hi := min(lo+chunk, len(todo))
+		wg.Add(1)
+		go func(list []int) {
+			defer wg.Done()
+			fc := newFileCache(root, 8)
+			defer fc.closeAll()
+			scratch := make([]byte, meta.PieceLength)
+			local := make([]int, 0, 4)
+			for _, p := range list {
+				if ctx.Err() != nil {
+					break
+				}
+				if !hashPiece(fc, layouts, meta.PieceHashes, p, meta.PieceLength, meta.TotalSize, scratch) {
+					local = append(local, p)
+				}
+				if d := done.Add(1); d%int64(step) == 0 || d == int64(len(todo)) {
+					if log != nil {
+						log.Info("verifying placed files", "checked", d, "pieces", len(todo))
+					}
+				}
+			}
+			mu.Lock()
+			bad = append(bad, local...)
+			mu.Unlock()
+		}(todo[lo:hi])
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sort.Ints(bad)
+	return bad, nil
+}
+
+// placedMismatchFiles сопоставляет не совпавшие пьесы с файлами библиотеки: без
+// этого по строке «first=16186» непонятно, что именно нужно перекачать.
+func placedMismatchFiles(layouts []fileLayout, changed map[string]bool, pieceLen int64, numPieces int, bad []int) []string {
+	isBad := make([]bool, numPieces)
+	for _, p := range bad {
+		if p >= 0 && p < numPieces {
+			isBad[p] = true
+		}
+	}
+	var out []string
+	for i := range layouts {
+		l := &layouts[i]
+		if l.Length <= 0 || !changed[l.Rel] {
+			continue
+		}
+		p0 := l.Off / pieceLen
+		p1 := (l.Off + l.Length - 1) / pieceLen
+		for p := p0; p <= p1 && p < int64(numPieces); p++ {
+			if isBad[int(p)] {
+				out = append(out, l.Rel)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// joinStrings склеивает список для лога и текста ошибки, обрывая длинный хвост:
+// важно назвать пострадавшие файлы, а не вывалить весь список раздачи.
+func joinStrings(items []string, limit int) string {
+	if len(items) == 0 {
+		return ""
+	}
+	if len(items) > limit {
+		return fmt.Sprintf("%s, ... and %d more", strings.Join(items[:limit], ", "), len(items)-limit)
+	}
+	return strings.Join(items, ", ")
+}
+
+func joinInts(items []int, limit int) string {
+	strs := make([]string, len(items))
+	for i, v := range items {
+		strs[i] = strconv.Itoa(v)
+	}
+	return joinStrings(strs, limit)
 }
 
 func (e *Engine) cleanupStaging(staging, infoHash string) {

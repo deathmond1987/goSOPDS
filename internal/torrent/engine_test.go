@@ -505,7 +505,7 @@ func TestPlaceChangedMixedSources(t *testing.T) {
 		TotalSize: 12,
 		Changed:   []string{"a.fb2", "b.fb2"},
 	}
-	if err := placeChanged(staging, meta, root); err != nil {
+	if err := placeChanged(staging, meta, root, discardLogger()); err != nil {
 		t.Fatalf("placeChanged: %v", err)
 	}
 	a, err := os.ReadFile(filepath.Join(root, "a.fb2"))
