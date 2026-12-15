@@ -23,6 +23,7 @@ const bucketName = "torrent"
 
 const (
 	StatusIdle      = "idle"
+	StatusSearching = "searching"
 	StatusVerifying = "verifying"
 	StatusFetching  = "fetching"
 	StatusPlacing   = "placing"
@@ -99,12 +100,21 @@ const (
 )
 
 type FetchRequest struct {
-	Magnet         string
-	TorrentPath    string
-	StagingDir     string
-	LibraryRoot    string
-	Proxy          string
-	Cache          *PieceCache
+	Magnet      string
+	TorrentPath string
+	StagingDir  string
+	LibraryRoot string
+	Proxy       string
+	Cache       *PieceCache
+	// MetaDir каталог сохранённых .torrent-файлов: полученный раз от магнита
+	// метаданные не нужно выменивать у пиров заново после каждого перезапуска.
+	MetaDir string
+	// MetaReady вызывается, когда метаданные получены: до этого момента
+	// сверять библиотеку не с чем, и статус «проверяет» был бы неправдой.
+	MetaReady func()
+	// WaitPeers вызывается раз в минуту, пока метаданные не получены: карточка
+	// показывает найденных пиров вместо нуля.
+	WaitPeers      func(peers int)
 	VerifyProgress func(done, total int64)
 	Progress       func(downloaded, total int64, peers int)
 }
@@ -148,6 +158,15 @@ func (e *Engine) StagingDir(s torrentSettings) string {
 	return filepath.Join(e.cfg.RootLib, config.IncompleteDirName)
 }
 
+// metaDir каталог сохранённых .torrent-файлов. Он в DataDir, а не в staging:
+// staging вычищается после успешной синхронизации.
+func (e *Engine) metaDir() string {
+	if e.cfg.DataDir == "" {
+		return ""
+	}
+	return filepath.Join(e.cfg.DataDir, "torrents")
+}
+
 func (e *Engine) Run(ctx context.Context) {
 	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
@@ -183,8 +202,25 @@ func (e *Engine) tick(ctx context.Context) {
 		return
 	}
 	state := e.loadState()
-	if state.InfoHash == peek.InfoHash && (state.Status == StatusDone || state.Status == StatusStopped) {
+	if state.InfoHash == peek.InfoHash && state.Status == StatusStopped {
 		return
+	}
+	if state.InfoHash == peek.InfoHash && state.Status == StatusDone {
+		// "синхронизировано" — это утверждение о библиотеке, а не о прошлой
+		// сессии: файлы могли удалить или усечь между запусками. Сверка по
+		// списку файлов и их размерам стоит один stat на файл, поэтому она
+		// прогоняется на каждом тике, а полная сверка хэшей — только когда
+		// она нашла расхождение.
+		tracked, ok := e.loadTracked()
+		if ok && e.libraryIntact(tracked) {
+			return
+		}
+		if !ok {
+			e.log.Info("torrent: tracked file list unreadable, verifying library again")
+		} else {
+			e.log.Info("torrent: library files missing or resized, verifying again",
+				"infohash", peek.InfoHash)
+		}
 	}
 	if err := e.runSync(ctx, s, peek); err != nil {
 		if !errors.Is(err, context.Canceled) {
@@ -337,7 +373,7 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 	}()
 
 	staging := e.StagingDir(s)
-	e.saveState(stateDoc{Status: StatusVerifying, InfoHash: peek.InfoHash, Name: peek.Name})
+	e.saveState(stateDoc{Status: StatusSearching, InfoHash: peek.InfoHash, Name: peek.Name})
 	meta, err := e.fetcher.Fetch(cctx, FetchRequest{
 		Magnet:      s.magnet,
 		TorrentPath: s.torrentPath,
@@ -345,6 +381,13 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 		LibraryRoot: e.cfg.RootLib,
 		Proxy:       s.proxy,
 		Cache:       e.cache,
+		MetaDir:     e.metaDir(),
+		MetaReady: func() {
+			e.saveState(stateDoc{Status: StatusVerifying, InfoHash: peek.InfoHash, Name: peek.Name})
+		},
+		WaitPeers: func(peers int) {
+			e.saveState(stateDoc{Status: StatusSearching, InfoHash: peek.InfoHash, Name: peek.Name, Peers: peers})
+		},
 		VerifyProgress: func(done, total int64) {
 			if !verifyGate.allow(progressWriteEvery) {
 				return
@@ -386,7 +429,7 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 	}
 	e.cleanupStaging(staging, meta.InfoHash)
 	if s.prune {
-		tracked := e.loadTracked()
+		tracked, _ := e.loadTracked()
 		deleted := pruneTracked(tracked, meta, e.cfg.RootLib, e.log)
 		for _, p := range deleted {
 			e.log.Info("torrent: pruned file", "path", p)
@@ -448,29 +491,61 @@ func (e *Engine) saveStateKeepProgress(doc stateDoc) {
 	e.saveState(doc)
 }
 
-func (e *Engine) loadTracked() []string {
-	var out []string
+// trackedFile — файл, положенный в библиотеку из раздачи, с ожидаемым размером.
+// Размер нужен CheapCheck: без него усечённый или подменённый файл выглядит
+// целым, и повторная сверка никогда не запускается.
+type trackedFile struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
+// loadTracked возвращает список файлов раздачи, лежащих в библиотеке. Второй
+// результат ложен, если список нечитаем (старый формат без размеров либо
+// повреждение): сверять не с чем, поэтому нужна полная сверка заново.
+func (e *Engine) loadTracked() ([]trackedFile, bool) {
+	var raw []byte
 	_ = e.st.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte(bucketName))
-		if v := b.Get([]byte("files")); v != nil {
-			_ = json.Unmarshal(v, &out)
-		}
+		raw = b.Get([]byte("files"))
 		return nil
 	})
-	return out
+	if len(raw) == 0 {
+		return nil, false
+	}
+	var out []trackedFile
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return out, true
 }
 
 func (e *Engine) saveTracked(meta *TorrentInfo) {
 	top := topDir(meta)
-	paths := make([]string, 0, len(meta.Files))
+	files := make([]trackedFile, 0, len(meta.Files))
 	for _, f := range meta.Files {
-		paths = append(paths, stripTop(top, f.Path))
+		files = append(files, trackedFile{Path: stripTop(top, f.Path), Size: f.Size})
 	}
-	raw, _ := json.Marshal(paths)
+	raw, _ := json.Marshal(files)
 	_ = e.st.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte(bucketName))
 		return b.Put([]byte("files"), raw)
 	})
+}
+
+// libraryIntact — дешёвая проверка: каждый файл раздачи на месте и не усечён.
+// Полная сверка хэшей стоит на terabytes чтения, поэтому её держат для случая,
+// когда эта проверка уже что-то нашла.
+func (e *Engine) libraryIntact(files []trackedFile) bool {
+	for _, f := range files {
+		st, err := os.Stat(filepath.Join(e.cfg.RootLib, f.Path))
+		if err != nil {
+			return false
+		}
+		if f.Size > 0 && st.Size() != f.Size {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *Engine) Status() Status {
@@ -756,23 +831,23 @@ func isHexLower(s string) bool {
 	return true
 }
 
-func pruneTracked(tracked []string, meta *TorrentInfo, root string, log *slog.Logger) []string {
+func pruneTracked(tracked []trackedFile, meta *TorrentInfo, root string, log *slog.Logger) []string {
 	top := topDir(meta)
 	inTorrent := map[string]bool{}
 	for _, f := range meta.Files {
 		inTorrent[stripTop(top, f.Path)] = true
 	}
 	var deleted []string
-	for _, p := range tracked {
-		if inTorrent[p] {
+	for _, f := range tracked {
+		if inTorrent[f.Path] {
 			continue
 		}
-		full := filepath.Join(root, p)
+		full := filepath.Join(root, f.Path)
 		if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
-			log.Warn("torrent: prune failed", "path", p, "error", err)
+			log.Warn("torrent: prune failed", "path", f.Path, "error", err)
 			continue
 		}
-		deleted = append(deleted, p)
+		deleted = append(deleted, f.Path)
 	}
 	return deleted
 }

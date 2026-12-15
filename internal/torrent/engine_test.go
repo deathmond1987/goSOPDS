@@ -110,9 +110,9 @@ func TestEngineSyncPlacesAndTracks(t *testing.T) {
 	if state.Status != StatusDone || state.InfoHash != hash {
 		t.Fatalf("state = %+v", state)
 	}
-	tracked := eng.loadTracked()
-	if len(tracked) != 1 || tracked[0] != "book.fb2" {
-		t.Fatalf("tracked = %v", tracked)
+	tracked, _ := eng.loadTracked()
+	if len(tracked) != 1 || tracked[0].Path != "book.fb2" || tracked[0].Size != 5 {
+		t.Fatalf("tracked = %+v", tracked)
 	}
 	if len(scans) != 1 || scans[0] != "torrent_sync" {
 		t.Fatalf("scan callbacks = %v", scans)
@@ -176,10 +176,10 @@ func TestEngineStripsTopDir(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(rootLib, "Lib")); !os.IsNotExist(err) {
 		t.Fatalf("top dir should not be created, err = %v", err)
 	}
-	tracked := eng.loadTracked()
+	tracked, _ := eng.loadTracked()
 	seen := map[string]bool{}
-	for _, p := range tracked {
-		seen[p] = true
+	for _, f := range tracked {
+		seen[f.Path] = true
 	}
 	if len(tracked) != 2 || !seen["a.fb2"] || !seen["sub/b.fb2"] {
 		t.Fatalf("tracked = %v", tracked)
@@ -224,6 +224,106 @@ func TestEngineTickSkipsUnchangedHash(t *testing.T) {
 	}
 }
 
+func TestEngineTickResyncsWhenPlacedFilesVanish(t *testing.T) {
+	eng, st, rootLib, _, stub := newTestEngine(t)
+	hash := strings.Repeat("e", 40)
+	stub.metas[hash] = &TorrentInfo{InfoHash: hash, Name: "Pack", PieceLength: 8,
+		Files:     []TorrentFile{{Path: "sub/book.fb2", Size: 5}},
+		TotalSize: 5, Changed: []string{"book.fb2"}}
+	stub.pieces[hash] = map[int][]byte{0: []byte("hello")}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	ctx := context.Background()
+	if err := eng.SyncNow(ctx); err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	if err := os.Remove(filepath.Join(rootLib, "book.fb2")); err != nil {
+		t.Fatal(err)
+	}
+	eng.tick(ctx)
+	if stub.calls != 2 {
+		t.Fatalf("tick must re-sync once library files vanish, fetch calls = %d", stub.calls)
+	}
+	data, err := os.ReadFile(filepath.Join(rootLib, "book.fb2"))
+	if err != nil || string(data) != "hello" {
+		t.Fatalf("file should be restored: %q err=%v", data, err)
+	}
+}
+
+func TestEngineTickResyncsWhenPlacedFileTruncated(t *testing.T) {
+	eng, st, rootLib, _, stub := newTestEngine(t)
+	hash := strings.Repeat("f", 40)
+	stub.metas[hash] = &TorrentInfo{InfoHash: hash, Name: "Pack", PieceLength: 8,
+		Files:     []TorrentFile{{Path: "sub/book.fb2", Size: 5}},
+		TotalSize: 5, Changed: []string{"book.fb2"}}
+	stub.pieces[hash] = map[int][]byte{0: []byte("hello")}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	ctx := context.Background()
+	if err := eng.SyncNow(ctx); err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rootLib, "book.fb2"), []byte("hel"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eng.tick(ctx)
+	if stub.calls != 2 {
+		t.Fatalf("tick must re-sync a truncated file, fetch calls = %d", stub.calls)
+	}
+	data, err := os.ReadFile(filepath.Join(rootLib, "book.fb2"))
+	if err != nil || string(data) != "hello" {
+		t.Fatalf("file should be restored: %q err=%v", data, err)
+	}
+}
+
+func TestEngineTickVerifiesOnceWhenTrackedListHasNoSizes(t *testing.T) {
+	eng, st, _, _, stub := newTestEngine(t)
+	hash := strings.Repeat("1", 40)
+	stub.metas[hash] = &TorrentInfo{InfoHash: hash, Name: "Pack", PieceLength: 8,
+		Files:     []TorrentFile{{Path: "sub/book.fb2", Size: 5}},
+		TotalSize: 5, Changed: []string{"book.fb2"}}
+	stub.pieces[hash] = map[int][]byte{0: []byte("hello")}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	ctx := context.Background()
+	if err := eng.SyncNow(ctx); err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	legacy, _ := json.Marshal([]string{"book.fb2"})
+	if err := st.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(bucketName)).Put([]byte("files"), legacy)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng.tick(ctx)
+	if stub.calls != 2 {
+		t.Fatalf("legacy tracked list must force one verify, fetch calls = %d", stub.calls)
+	}
+	eng.tick(ctx)
+	if stub.calls != 2 {
+		t.Fatalf("verify must settle once sizes are known, fetch calls = %d", stub.calls)
+	}
+}
+
+func TestEngineTickStaysStoppedWhenFilesVanish(t *testing.T) {
+	eng, st, rootLib, _, stub := newTestEngine(t)
+	hash := strings.Repeat("7", 40)
+	stub.metas[hash] = &TorrentInfo{InfoHash: hash, Name: "Pack", PieceLength: 8,
+		Files:     []TorrentFile{{Path: "sub/book.fb2", Size: 5}},
+		TotalSize: 5, Changed: []string{"book.fb2"}}
+	stub.pieces[hash] = map[int][]byte{0: []byte("hello")}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	ctx := context.Background()
+	if err := eng.SyncNow(ctx); err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	if err := os.Remove(filepath.Join(rootLib, "book.fb2")); err != nil {
+		t.Fatal(err)
+	}
+	eng.saveState(stateDoc{Status: StatusStopped, InfoHash: hash, Name: "Pack"})
+	eng.tick(ctx)
+	if stub.calls != 1 {
+		t.Fatalf("a stopped sync must stay stopped, fetch calls = %d", stub.calls)
+	}
+}
+
 func TestEngineTickResumesAfterStopped(t *testing.T) {
 	eng, st, _, _, stub := newTestEngine(t)
 	hash := strings.Repeat("9", 40)
@@ -265,9 +365,9 @@ func TestEnginePruneRemovesMissingFiles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(rootLib, "b.fb2")); !os.IsNotExist(err) {
 		t.Fatalf("b.fb2 should be pruned, stat err = %v", err)
 	}
-	tracked := eng.loadTracked()
-	if len(tracked) != 1 || tracked[0] != "a.fb2" {
-		t.Fatalf("tracked = %v", tracked)
+	tracked, _ := eng.loadTracked()
+	if len(tracked) != 1 || tracked[0].Path != "a.fb2" {
+		t.Fatalf("tracked = %+v", tracked)
 	}
 }
 
@@ -551,5 +651,71 @@ func TestEngineStatusReportsDownloadSpeed(t *testing.T) {
 	}
 	if got := eng.Status().State.Speed; got != 0 {
 		t.Fatalf("speed after sync = %v, want 0", got)
+	}
+}
+
+// gateFetcher держит синхронизацию на stages, чтобы тест увидел состояние
+// между «метаданных нет» и «метаданные пришли».
+type gateFetcher struct {
+	meta      *TorrentInfo
+	entered   chan struct{}
+	peered    chan struct{}
+	metaGate  chan struct{}
+	metaReady chan struct{}
+	release   chan struct{}
+}
+
+func (g *gateFetcher) Fetch(ctx context.Context, req FetchRequest) (*TorrentInfo, error) {
+	close(g.entered)
+	if req.WaitPeers != nil {
+		req.WaitPeers(7)
+	}
+	close(g.peered)
+	<-g.metaGate
+	if req.MetaReady != nil {
+		req.MetaReady()
+	}
+	close(g.metaReady)
+	<-g.release
+	return g.meta, nil
+}
+
+func TestEngineSyncReportsSearchingUntilMetadata(t *testing.T) {
+	eng, st, _, _, _ := newTestEngine(t)
+	hash := strings.Repeat("e", 40)
+	gate := &gateFetcher{
+		meta:      &TorrentInfo{InfoHash: hash, Name: "Pack", PieceLength: 8},
+		entered:   make(chan struct{}),
+		peered:    make(chan struct{}),
+		metaGate:  make(chan struct{}),
+		metaReady: make(chan struct{}),
+		release:   make(chan struct{}),
+	}
+	eng.SetFetcher(gate)
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- eng.SyncNow(context.Background()) }()
+
+	<-gate.entered
+	if got := eng.loadState().Status; got != StatusSearching {
+		t.Fatalf("status without metadata = %q, want %q", got, StatusSearching)
+	}
+	<-gate.peered
+	state := eng.loadState()
+	if state.Status != StatusSearching || state.Peers != 7 {
+		t.Fatalf("state while waiting = %+v", state)
+	}
+	close(gate.metaGate)
+	<-gate.metaReady
+	if got := eng.loadState().Status; got != StatusVerifying {
+		t.Fatalf("status with metadata = %q, want %q", got, StatusVerifying)
+	}
+	close(gate.release)
+	if err := <-errCh; err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	if got := eng.loadState().Status; got != StatusDone {
+		t.Fatalf("final status = %q, want %q", got, StatusDone)
 	}
 }

@@ -116,6 +116,41 @@ func TestVerifyLibraryMissingFile(t *testing.T) {
 	}
 }
 
+func TestVerifyLibraryMissingBytesCountedOnce(t *testing.T) {
+	const pieceLen = 4
+	meta := &TorrentInfo{
+		PieceLength: pieceLen,
+		Files: []TorrentFile{
+			{Path: "a.fb2", Size: 6},
+			{Path: "b.fb2", Size: 6},
+		},
+		TotalSize: 12,
+	}
+	blob := piecesBlob([]byte("123456789012"), pieceLen)
+
+	t.Run("all files missing", func(t *testing.T) {
+		vr, err := verifyLibrary(context.Background(), meta, blob, pieceLen, t.TempDir(), nil, nil, nil)
+		if err != nil {
+			t.Fatalf("verifyLibrary: %v", err)
+		}
+		if vr.MissingBytes != 12 {
+			t.Fatalf("missing = %d", vr.MissingBytes)
+		}
+	})
+
+	t.Run("shared boundary piece", func(t *testing.T) {
+		tmp := t.TempDir()
+		writeLibFile(t, tmp, "a.fb2", "123456")
+		vr, err := verifyLibrary(context.Background(), meta, blob, pieceLen, tmp, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("verifyLibrary: %v", err)
+		}
+		if vr.MissingBytes != 8 {
+			t.Fatalf("missing = %d", vr.MissingBytes)
+		}
+	})
+}
+
 func TestVerifyLibraryCrossPieceFile(t *testing.T) {
 	tmp := t.TempDir()
 	writeLibFile(t, tmp, "a.fb2", "123456")

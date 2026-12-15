@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"time"
 )
 
 func (s *Server) handleAdminTorrent(w http.ResponseWriter, r *http.Request) {
@@ -26,7 +25,9 @@ func (s *Server) handleAdminTorrent(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/sync"):
-			syncCtx, cancel := context.WithTimeout(s.ctx, 10*time.Minute)
+			// Без дедлайна: закачка раздачи длится часами, а обрыв по часам
+			// рвал бы уже скачанное и выкидывал карточку в «остановлено».
+			syncCtx, cancel := context.WithCancel(s.ctx)
 			go func() {
 				defer cancel()
 				_ = s.tr.SyncNow(syncCtx)

@@ -210,9 +210,9 @@ func TestEngineSyncReportsErrorOnCorruptPlacement(t *testing.T) {
 	if len(scans) != 0 {
 		t.Fatalf("scan must not run on a failed sync: %v", scans)
 	}
-	tracked := eng.loadTracked()
+	tracked, _ := eng.loadTracked()
 	if len(tracked) != 0 {
-		t.Fatalf("tracked must stay empty on a failed sync: %v", tracked)
+		t.Fatalf("tracked must stay empty on a failed sync: %+v", tracked)
 	}
 	piecesDir := filepath.Join(eng.StagingDir(loadTorrentSettings(st)), hash, "pieces")
 	if _, err := os.Stat(piecesDir); err != nil {

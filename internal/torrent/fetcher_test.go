@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -413,5 +414,125 @@ func TestClientSessionOpensStorageOnce(t *testing.T) {
 	}
 	if err := sess.openStorage(ctx); err != nil {
 		t.Fatalf("reused session must not try to open storage twice: %v", err)
+	}
+}
+
+// syncLogBuf — лог, читаемый из другого goroutine: клиент anacrolix пишет в
+// него из своих служебных потоков.
+type syncLogBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuf) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestFetchSavesMetainfoAndReusesIt(t *testing.T) {
+	tmp := t.TempDir()
+	lib := filepath.Join(tmp, "lib")
+	staging := filepath.Join(tmp, "staging")
+	metaDir := filepath.Join(tmp, "data", "torrents")
+	if err := os.MkdirAll(lib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := makePattern(40000)
+	files := []TorrentFile{{Path: "Pack/a.fb2", Size: int64(len(a))}}
+	contents := map[string][]byte{"Pack/a.fb2": a}
+	if err := os.WriteFile(filepath.Join(lib, "a.fb2"), a, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tpath, _ := buildTestTorrent(t, tmp, "", files, contents)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	var first syncLogBuf
+	f := NewAnacrolixFetcher(slog.New(slog.NewTextHandler(&first, nil)))
+	t.Cleanup(f.Close)
+	saved, err := f.Fetch(ctx, FetchRequest{TorrentPath: tpath, StagingDir: staging, LibraryRoot: lib, MetaDir: metaDir})
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	blob, err := os.ReadFile(filepath.Join(metaDir, saved.InfoHash+".torrent"))
+	if err != nil {
+		t.Fatalf("metainfo not saved: %v", err)
+	}
+	mi, err := metainfo.Load(bytes.NewReader(blob))
+	if err != nil {
+		t.Fatalf("parse saved metainfo: %v", err)
+	}
+	if got := mi.HashInfoBytes().HexString(); got != saved.InfoHash {
+		t.Fatalf("saved infohash = %s, want %s", got, saved.InfoHash)
+	}
+
+	var second syncLogBuf
+	f.Close()
+	f2 := NewAnacrolixFetcher(slog.New(slog.NewTextHandler(&second, nil)))
+	t.Cleanup(f2.Close)
+	got, err := f2.Fetch(ctx, FetchRequest{
+		Magnet: magnetFor(saved.InfoHash), StagingDir: staging, LibraryRoot: lib, MetaDir: metaDir,
+	})
+	if err != nil {
+		t.Fatalf("Fetch with magnet: %v", err)
+	}
+	logs := second.String()
+	if !strings.Contains(logs, "reusing saved metainfo") {
+		t.Fatalf("saved metainfo not reused, log = %s", logs)
+	}
+	if strings.Contains(logs, "waiting for metadata") {
+		t.Fatalf("waited for metadata despite saved copy, log = %s", logs)
+	}
+	if len(got.Changed) != 0 || got.TotalSize != int64(len(a)) {
+		t.Fatalf("meta = changed %v total %d", got.Changed, got.TotalSize)
+	}
+}
+
+func TestFetchIgnoresForeignSavedMetainfo(t *testing.T) {
+	tmp := t.TempDir()
+	lib := filepath.Join(tmp, "lib")
+	staging := filepath.Join(tmp, "staging")
+	metaDir := filepath.Join(tmp, "data", "torrents")
+	if err := os.MkdirAll(lib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := makePattern(40000)
+	files := []TorrentFile{{Path: "Pack/a.fb2", Size: int64(len(a))}}
+	contents := map[string][]byte{"Pack/a.fb2": a}
+	if err := os.WriteFile(filepath.Join(lib, "a.fb2"), a, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tpath, _ := buildTestTorrent(t, tmp, "", files, contents)
+	other := strings.Repeat("b", 40)
+	if err := os.MkdirAll(metaDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	blob, err := os.ReadFile(tpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(metaDir, other+".torrent"), blob, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loadMetainfo(metaDir, other); ok {
+		t.Fatal("foreign metainfo must not be accepted under another infohash")
+	}
+
+	var buf syncLogBuf
+	f := NewAnacrolixFetcher(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(f.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if _, err := f.Fetch(ctx, FetchRequest{
+		Magnet: magnetFor(other), StagingDir: staging, LibraryRoot: lib, MetaDir: metaDir,
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want deadline exceeded while waiting for peers", err)
 	}
 }

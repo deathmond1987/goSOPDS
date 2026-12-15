@@ -118,7 +118,10 @@ func (s *Server) adminSettingsSave(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(value) == "" {
 			go s.tr.Stop()
 		} else {
-			syncCtx, cancel := context.WithTimeout(s.ctx, 10*time.Minute)
+			// Дедлайна нет сознательно: Resync запускает дельта-докачку, которая
+			// на большой раздаче идёт часами, и обрыв по таймеру оставил бы её
+			// в состоянии «остановлено» с недозагруженными файлами.
+			syncCtx, cancel := context.WithCancel(s.ctx)
 			go func() {
 				defer cancel()
 				_ = s.tr.Resync(syncCtx)

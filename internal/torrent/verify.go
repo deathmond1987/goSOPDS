@@ -136,7 +136,6 @@ func verifyLibrary(ctx context.Context, meta *TorrentInfo, pieceHashes []byte, p
 			for p := p0; p <= p1 && p < int64(numPieces); p++ {
 				if !have[p] {
 					allOK = false
-					res.MissingBytes += pieceLenFor(total, pieceLen, int(p))
 				}
 			}
 		}
@@ -146,6 +145,12 @@ func verifyLibrary(ctx context.Context, meta *TorrentInfo, pieceHashes []byte, p
 		if !allOK {
 			res.Changed = append(res.Changed, l.Rel)
 		}
+	}
+	for p := 0; p < numPieces; p++ {
+		if have[p] || int64(p)*pieceLen >= total {
+			continue
+		}
+		res.MissingBytes += pieceLenFor(total, pieceLen, p)
 	}
 	if log != nil {
 		log.Info("torrent: verify done", "files", len(layouts), "changed", len(res.Changed),

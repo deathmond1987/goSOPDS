@@ -174,6 +174,95 @@ func sessionKey(spec *torrent.TorrentSpec, req FetchRequest) string {
 	return spec.InfoHash.HexString() + "|" + req.StagingDir + "|" + req.LibraryRoot
 }
 
+// metaWaitLogEvery — как часто писать в лог, пока метаданные раздачи не
+// получены: без этой строки тихое ожидание пиров неотличимо от висяка.
+const metaWaitLogEvery = time.Minute
+
+// awaitInfo ждёт метаданные раздачи. До их получения сверять библиотеку и
+// качать нечего, поэтому раз в минуту пишется, сколько пиров найдено и сколько
+// уже ждём.
+func (f *anacrolixFetcher) awaitInfo(ctx context.Context, t *torrent.Torrent, onPeers func(int)) error {
+	start := time.Now()
+	tick := time.NewTicker(metaWaitLogEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-t.GotInfo():
+			f.log.Info("torrent: metadata received", "peers", t.Stats().TotalPeers,
+				"elapsed", time.Since(start).Round(time.Second))
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+			st := t.Stats()
+			f.log.Info("torrent: waiting for metadata", "peers", st.TotalPeers,
+				"pending", st.PendingPeers, "elapsed", time.Since(start).Round(time.Second))
+			if onPeers != nil {
+				onPeers(st.TotalPeers)
+			}
+		}
+	}
+}
+
+// saveMetainfo кладёт полученный .torrent на диск: в следующий раз магнит не
+// придётся выменивать у пиров заново, сверка начнётся сразу. Трекеры берутся из
+// списка, который уже есть у клиента, поэтому сохранённый файл их не теряет.
+func (f *anacrolixFetcher) saveMetainfo(dir string, t *torrent.Torrent) {
+	if dir == "" {
+		return
+	}
+	mi := t.Metainfo()
+	if len(mi.InfoBytes) == 0 {
+		return
+	}
+	name := filepath.Join(dir, t.InfoHash().HexString()+".torrent")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		f.log.Warn("torrent: cannot save metainfo", "error", err)
+		return
+	}
+	tmp := name + ".tmp"
+	fh, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		f.log.Warn("torrent: cannot save metainfo", "error", err)
+		return
+	}
+	werr := mi.Write(fh)
+	cerr := fh.Close()
+	if werr != nil {
+		os.Remove(tmp)
+		f.log.Warn("torrent: cannot save metainfo", "error", werr)
+		return
+	}
+	if cerr != nil {
+		os.Remove(tmp)
+		f.log.Warn("torrent: cannot save metainfo", "error", cerr)
+		return
+	}
+	if err := os.Rename(tmp, name); err != nil {
+		os.Remove(tmp)
+		f.log.Warn("torrent: cannot save metainfo", "error", err)
+		return
+	}
+	f.log.Info("torrent: metainfo saved", "path", name)
+}
+
+// loadMetainfo достаёт сохранённый .torrent раздачи. Файл лежит под именем
+// infohash магнита, но хэш всё равно сверяется: чужой или побитый файл не
+// должен уводить закачку не туда.
+func loadMetainfo(dir, infoHash string) (*metainfo.MetaInfo, bool) {
+	if dir == "" || infoHash == "" {
+		return nil, false
+	}
+	mi, err := metainfo.LoadFromFile(filepath.Join(dir, infoHash+".torrent"))
+	if err != nil {
+		return nil, false
+	}
+	if mi.HashInfoBytes().HexString() != infoHash {
+		return nil, false
+	}
+	return mi, true
+}
+
 func (f *anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*TorrentInfo, error) {
 	var spec *torrent.TorrentSpec
 	if req.TorrentPath != "" {
@@ -191,6 +280,15 @@ func (f *anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torren
 			return nil, fmt.Errorf("parse magnet: %w", err)
 		}
 		spec = s
+		if mi, ok := loadMetainfo(req.MetaDir, s.InfoHash.HexString()); ok {
+			cs, err := torrent.TorrentSpecFromMetaInfoErr(mi)
+			if err != nil {
+				f.log.Warn("torrent: saved metainfo ignored, using magnet", "error", err)
+			} else {
+				spec = cs
+				f.log.Info("torrent: reusing saved metainfo", "infohash", s.InfoHash.HexString())
+			}
+		}
 	} else {
 		return nil, fmt.Errorf("no magnet or torrent path")
 	}
@@ -203,14 +301,16 @@ func (f *anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torren
 	defer func() { f.release(sess, !placed) }()
 	st := sess.store
 	t := sess.tr
-	select {
-	case <-t.GotInfo():
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if err := f.awaitInfo(ctx, t, req.WaitPeers); err != nil {
+		return nil, err
 	}
 	info := t.Info()
 	if info == nil {
 		return nil, fmt.Errorf("torrent metadata unavailable")
+	}
+	f.saveMetainfo(req.MetaDir, t)
+	if req.MetaReady != nil {
+		req.MetaReady()
 	}
 	if len(info.Pieces) == 0 {
 		return nil, fmt.Errorf("torrent: only v1 torrents are supported")
