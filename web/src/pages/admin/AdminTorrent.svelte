@@ -348,10 +348,6 @@
             </td>
           </tr>
           <tr>
-            <td>Интервал проверки</td>
-            <td>{btStatus.interval_seconds} c</td>
-          </tr>
-          <tr>
             <td>Режим применения</td>
             <td>
               {btStatus.apply_mode === 'true'
