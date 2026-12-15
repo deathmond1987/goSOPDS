@@ -80,14 +80,14 @@ func (s *libStorage) FreeUnneeded(needed map[int]bool) int {
 			delete(s.handles, idx)
 		}
 		if err := os.Remove(storeFilePath(s.piecesDir, idx)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			s.log.Warn("torrent: free piece failed", "piece", idx, "error", err)
+			s.log.Warn("free piece failed", "piece", idx, "error", err)
 			continue
 		}
 		delete(s.inStore, idx)
 		freed++
 	}
 	if freed > 0 {
-		s.log.Info("torrent: freed unneeded pieces", "count", freed)
+		s.log.Info("freed unneeded pieces", "count", freed)
 	}
 	return freed
 }
@@ -190,7 +190,7 @@ func (s *libStorage) quarantinePiece(path string, idx int, reason error) {
 	if err := os.Rename(path, bad); err != nil {
 		return
 	}
-	s.log.Warn("torrent: dropped incomplete piece", "piece", idx, "path", bad, "reason", reason)
+	s.log.Warn("dropped incomplete piece", "piece", idx, "path", bad, "reason", reason)
 }
 
 func (s *libStorage) pieceFileComplete(idx int, f *os.File) bool {
@@ -334,7 +334,7 @@ func (p *libPiece) WriteAt(b []byte, off int64) (int, error) {
 	st.mu.Unlock()
 	n, err := f.WriteAt(b, off)
 	if err != nil {
-		st.log.Warn("torrent: piece write failed", "piece", p.idx, "error", err)
+		st.log.Warn("piece write failed", "piece", p.idx, "error", err)
 	}
 	return n, err
 }

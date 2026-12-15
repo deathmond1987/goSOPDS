@@ -150,7 +150,7 @@ func New(st *store.Store, cfg config.Config, log *slog.Logger) *Scanner {
 
 func Run(ctx context.Context, args []string) error {
 	cfg := config.Load()
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil)).With("component", "scan")
 	st, err := store.Open(cfg.DBPath())
 	if err != nil {
 		return err
@@ -177,7 +177,7 @@ func (s *Scanner) Scan(ctx context.Context) (*Stats, error) {
 	}
 
 	stats.FilesTotal.Store(s.countCandidates(ctx))
-	s.log.Info("scan: candidates found", "total", stats.FilesTotal.Load())
+	s.log.Info("candidates found", "total", stats.FilesTotal.Load())
 
 	tasks := make(chan task, s.cfg.ScanWorkers*2)
 	batches := make(chan batch, 64)

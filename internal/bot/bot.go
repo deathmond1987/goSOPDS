@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +26,7 @@ type Bot struct {
 	st            *store.Store
 	cv            *covers.Cache
 	cfg           config.Config
+	log           *slog.Logger
 	cache         queryCache
 	perf          *perfCounters
 	fm            *formatter
@@ -46,6 +47,7 @@ func New(st *store.Store, cv *covers.Cache, cfg config.Config) *Bot {
 		st:   st,
 		cv:   cv,
 		cfg:  cfg,
+		log:  slog.Default().With("component", "bot"),
 		perf: newPerfCounters(),
 		fm:   newFormatter(defaultBooksPerPage, defaultMaxAnnotation, st),
 	}
@@ -63,17 +65,21 @@ func Run(ctx context.Context, args []string) error {
 	return b.Poll(ctx)
 }
 
-func Start(ctx context.Context, st *store.Store, cv *covers.Cache, cfg config.Config) <-chan struct{} {
+func Start(ctx context.Context, st *store.Store, cv *covers.Cache, cfg config.Config, log *slog.Logger) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		b := New(st, cv, cfg)
+		if log != nil {
+			b.log = log
+		}
 		defer func() {
 			if r := recover(); r != nil {
-				log.Printf("gosopds: telebot crashed: %v", r)
+				b.log.Error("crashed", "panic", r)
 			}
 		}()
-		if err := New(st, cv, cfg).Poll(ctx); err != nil {
-			log.Printf("gosopds: telebot stopped: %v", err)
+		if err := b.Poll(ctx); err != nil {
+			b.log.Error("stopped", "error", err)
 		}
 	}()
 	return done
@@ -84,7 +90,7 @@ var botIdleInterval = 30 * time.Second
 func (b *Bot) idle(ctx context.Context, reason string) error {
 	if b.idleReason != reason {
 		b.idleReason = reason
-		log.Printf("gosopds: telebot idle: %s", reason)
+		b.log.Info("idle", "reason", reason)
 	}
 	select {
 	case <-ctx.Done():
@@ -99,7 +105,7 @@ func (b *Bot) warnOpenBot(bs botSettings) {
 		return
 	}
 	b.openBotWarned = true
-	log.Printf("gosopds: telebot warning: GOSOPDS_TELEBOT_ALLOWED_USERS is empty, the bot is open to everyone")
+	b.log.Warn("GOSOPDS_TELEBOT_ALLOWED_USERS is empty, the bot is open to everyone")
 }
 
 func (b *Bot) Poll(ctx context.Context) error {
@@ -128,16 +134,16 @@ func (b *Bot) Poll(ctx context.Context) error {
 			b.token = bs.token
 			b.apiBase = bs.apiBase
 			b.proxy = bs.proxy
-			b.api = newAPIClient(bs.apiBase, bs.token, bs.proxy)
+			b.api = newAPIClientLog(bs.apiBase, bs.token, bs.proxy, b.log)
 			b.meDone = false
 		}
 		api := b.api
 		if !b.meDone {
 			b.meDone = true
 			if me, err := api.getMe(); err != nil {
-				log.Printf("gosopds: telebot getMe error: %v", err)
+				b.log.Error("getMe failed", "error", err)
 			} else {
-				log.Printf("gosopds: telebot bot info loaded: @%s", me.Username)
+				b.log.Info("bot info loaded", "username", me.Username)
 			}
 			b.cache.clear()
 			b.fm.clearCache()
@@ -148,7 +154,7 @@ func (b *Bot) Poll(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			log.Printf("gosopds: telebot getUpdates error: %v", err)
+			b.log.Error("getUpdates failed", "error", err)
 			select {
 			case <-ctx.Done():
 				return nil
@@ -204,7 +210,7 @@ func (b *Bot) saveOffset() {
 	v := b.offset
 	b.mu.Unlock()
 	if err := saveUpdateOffset(b.st, v); err != nil {
-		log.Printf("gosopds: telebot failed to persist update offset: %v", err)
+		b.log.Warn("failed to persist update offset", "error", err)
 	}
 }
 
@@ -247,7 +253,7 @@ func (b *Bot) syncFormatter(bs botSettings) {
 func (b *Bot) handleUpdateSafe(ctx context.Context, api *apiClient, bs botSettings, u tgUpdate) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("gosopds: telebot update %d crashed: %v", u.UpdateID, r)
+			b.log.Error("update crashed", "update_id", u.UpdateID, "panic", r)
 		}
 	}()
 	b.handleUpdate(ctx, api, bs, u)
@@ -259,7 +265,7 @@ func (b *Bot) handleUpdate(ctx context.Context, api *apiClient, bs botSettings, 
 		chatID := u.Message.Chat.ID
 		userID := u.Message.From.ID
 		if !bs.allowed(userID) {
-			log.Printf("gosopds: telebot denied access for user: %d", userID)
+			b.log.Warn("access denied for user", "user_id", userID)
 			b.send(api, chatID, accessDeniedText, false, nil)
 			return
 		}
@@ -345,7 +351,7 @@ func helpMessage(maxSearchResults int) string {
 func (b *Bot) send(api *apiClient, chatID int64, text string, html bool, buttons [][]inlineButton) int {
 	id, err := api.sendMessage(chatID, text, html, buttons)
 	if err != nil {
-		log.Printf("gosopds: telebot send: %v", err)
+		b.log.Error("send failed", "error", err)
 	}
 	return id
 }
@@ -355,7 +361,7 @@ func (b *Bot) edit(api *apiClient, chatID int64, messageID int, text string, htm
 		return
 	}
 	if err := api.editMessageText(chatID, messageID, text, html, buttons); err != nil {
-		log.Printf("gosopds: telebot edit: %v", err)
+		b.log.Error("edit failed", "error", err)
 	}
 }
 
@@ -445,7 +451,7 @@ func singleTitleUID(results []searchResultItem) string {
 func (b *Bot) handleCallback(ctx context.Context, api *apiClient, bs botSettings, cq *tgCallbackQuery) {
 	chatID := cq.Message.Chat.ID
 	if !bs.allowed(cq.From.ID) {
-		log.Printf("gosopds: telebot denied access for user: %d", cq.From.ID)
+		b.log.Warn("access denied for user", "user_id", cq.From.ID)
 		_ = api.answerCallbackQuery(cq.ID, accessDeniedText)
 		return
 	}
@@ -462,7 +468,7 @@ func (b *Bot) handleCallback(ctx context.Context, api *apiClient, bs botSettings
 	case strings.HasPrefix(data, "show_series_"):
 		seriesName := b.fm.seriesNameByHash(strings.TrimPrefix(data, "show_series_"))
 		if seriesName == "" {
-			log.Printf("gosopds: telebot unknown series callback: %q", data)
+			b.log.Warn("unknown series callback", "data", data)
 			_ = api.answerCallbackQuery(cq.ID, "❌ Серия не найдена.")
 			return
 		}
@@ -472,7 +478,7 @@ func (b *Bot) handleCallback(ctx context.Context, api *apiClient, bs botSettings
 	case strings.HasPrefix(data, "series_page_"):
 		b.seriesPageCallback(ctx, api, bs, cq)
 	default:
-		log.Printf("gosopds: telebot unknown callback data: %q", data)
+		b.log.Warn("unknown callback data", "data", data)
 		_ = api.answerCallbackQuery(cq.ID, "❌ Неизвестный тип запроса.")
 	}
 }
@@ -484,29 +490,29 @@ func (b *Bot) pageCallback(ctx context.Context, api *apiClient, bs botSettings, 
 	var query string
 	if strings.HasPrefix(data, "search_page_") {
 		if len(parts) < 4 {
-			log.Printf("gosopds: telebot invalid page request format: %q", data)
+			b.log.Warn("invalid page request format", "data", data)
 			return
 		}
 		n, err := strconv.Atoi(parts[2])
 		if err != nil {
-			log.Printf("gosopds: telebot invalid page request format: %q", data)
+			b.log.Warn("invalid page request format", "data", data)
 			return
 		}
 		page = n
 		query = b.fm.queryByHash(parts[3])
 		if query == "" {
-			log.Printf("gosopds: telebot query not found for hash: %s", parts[3])
+			b.log.Warn("query not found for hash", "hash", parts[3])
 			_ = api.answerCallbackQuery(cq.ID, "❌ Запрос не найден.")
 			return
 		}
 	} else {
 		if len(parts) < 3 {
-			log.Printf("gosopds: telebot invalid page request format: %q", data)
+			b.log.Warn("invalid page request format", "data", data)
 			return
 		}
 		n, err := strconv.Atoi(parts[1])
 		if err != nil {
-			log.Printf("gosopds: telebot invalid page request format: %q", data)
+			b.log.Warn("invalid page request format", "data", data)
 			return
 		}
 		page = n
@@ -519,18 +525,18 @@ func (b *Bot) seriesPageCallback(ctx context.Context, api *apiClient, bs botSett
 	data := cq.Data
 	parts := strings.Split(data, "_")
 	if len(parts) < 4 {
-		log.Printf("gosopds: telebot invalid series_page request format: %q", data)
+		b.log.Warn("invalid series_page request format", "data", data)
 		return
 	}
 	page, err := strconv.Atoi(parts[2])
 	if err != nil {
-		log.Printf("gosopds: telebot invalid series_page request format: %q", data)
+		b.log.Warn("invalid series_page request format", "data", data)
 		return
 	}
 	seriesID := strings.Join(parts[3:], "_")
 	seriesName := b.fm.seriesNameByHash(seriesID)
 	if seriesName == "" {
-		log.Printf("gosopds: telebot series name not found for hash: %s", seriesID)
+		b.log.Warn("series name not found for hash", "hash", seriesID)
 		_ = api.answerCallbackQuery(cq.ID, "❌ Серия не найдена.")
 		return
 	}
@@ -643,10 +649,10 @@ func (b *Bot) downloadBook(ctx context.Context, api *apiClient, bs botSettings, 
 	switch {
 	case err == nil && res != nil && len(res.Orig) > 0:
 		if serr := api.sendPhoto(chatID, bookMessage, true, res.OrigMime, res.Orig); serr != nil {
-			log.Printf("gosopds: telebot send cover: %v", serr)
+			b.log.Warn("send cover failed", "error", serr)
 			if len(res.Thumb) > 0 {
 				if serr2 := api.sendPhoto(chatID, bookMessage, true, "image/jpeg", res.Thumb); serr2 != nil {
-					log.Printf("gosopds: telebot send cover thumb: %v", serr2)
+					b.log.Warn("send cover thumb failed", "error", serr2)
 				} else {
 					coverSent = true
 				}
@@ -655,13 +661,13 @@ func (b *Bot) downloadBook(ctx context.Context, api *apiClient, bs botSettings, 
 			coverSent = true
 		}
 	case err != nil && !errors.Is(err, covers.ErrNoCover):
-		log.Printf("gosopds: telebot cover error for uid %d: %v", bk.UID, err)
+		b.log.Warn("cover error", "uid", bk.UID, "error", err)
 	}
 	if !coverSent {
 		b.send(api, chatID, "🖼️ Обложка не найдена\n\n"+bookMessage, true, nil)
 	}
 	if err := sendFile(api, bs, chatID, filename, mime, data); err != nil {
-		log.Printf("gosopds: telebot send document: %v", err)
+		b.log.Error("send document failed", "error", err)
 		b.send(api, chatID, fmt.Sprintf("❌ Ошибка при отправке файла: %v", err), false, nil)
 	}
 }

@@ -37,6 +37,8 @@ const (
 // применением/sanity-гейтом. var — для подмены в тестах.
 var previewTimeout = 2 * time.Minute
 
+var btLog = slog.Default().With("component", "booktracker")
+
 type Settings struct {
 	Enabled   bool
 	URL       string
@@ -155,7 +157,7 @@ func softBool(key, v string, def bool) bool {
 	case "0", "false", "no", "off":
 		return false
 	}
-	slog.Warn("booktracker: некорректное булево значение, использую значение по умолчанию",
+	btLog.Warn("некорректное булево значение, использую значение по умолчанию",
 		"key", key, "value", v, "default", def)
 	return def
 }
@@ -247,7 +249,7 @@ func (w *Watcher) Run(ctx context.Context) {
 				continue
 			}
 			if err := w.Check(ctx); err != nil {
-				w.log.Error("booktracker: check failed", "error", err)
+				w.log.Error("check failed", "error", err)
 			}
 		}
 	}
@@ -392,7 +394,7 @@ func (w *Watcher) Check(ctx context.Context) error {
 		return nil
 	}
 
-	w.log.Info("booktracker: обновление раздачи обнаружено",
+	w.log.Info("обновление раздачи обнаружено",
 		"topic", topicID, "infohash", pick.Hash)
 	w.mu.Lock()
 	w.detectedID = pick.Hash
@@ -437,7 +439,7 @@ func (w *Watcher) Check(ctx context.Context) error {
 			w.recordFail(err)
 			return err
 		}
-		w.log.Info("booktracker: magnet применён, запуск дельта-синхронизации",
+		w.log.Info("magnet применён, запуск дельта-синхронизации",
 			"infohash", pick.Hash)
 		w.notify(s, fmt.Sprintf("booktracker: тема t=%s — обновление раздачи применено, начата дельта-докачка\n%s", topicID, updateDataText(pick, preview, perr, "")))
 		w.recordOK()
@@ -514,7 +516,7 @@ func (w *Watcher) ApplyPending(ctx context.Context) error {
 		return err
 	}
 	topicID, _ := parseTopicID(s.URL)
-	w.log.Info("booktracker: magnet применён вручную (подтверждение), запуск дельта-синхронизации",
+	w.log.Info("magnet применён вручную (подтверждение), запуск дельта-синхронизации",
 		"infohash", p.Hash)
 	w.notify(s, fmt.Sprintf("booktracker: тема t=%s — обновление раздачи применено вручную: infohash %s, начата дельта-докачка", topicID, p.Hash))
 	return nil
@@ -618,7 +620,7 @@ func (w *Watcher) httpClient(proxyRaw string) *http.Client {
 	if raw := strings.TrimSpace(proxyRaw); raw != "" {
 		u, err := parseProxyURL(raw)
 		if err != nil {
-			w.log.Warn("booktracker: некорректный прокси, подключаемся напрямую", "error", err)
+			w.log.Warn("некорректный прокси, подключаемся напрямую", "error", err)
 		} else {
 			applyProxy(tr, u)
 		}

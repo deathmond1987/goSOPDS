@@ -60,7 +60,7 @@ func reindex(ctx context.Context) error {
 		return err
 	}
 	defer st.Close()
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil)).With("component", "search")
 	stats, err := ReindexAll(ctx, st, log)
 	if err != nil {
 		return err

@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -74,12 +74,19 @@ type inlineButton struct {
 }
 
 func newAPIClient(base, token, proxyURL string) *apiClient {
+	return newAPIClientLog(base, token, proxyURL, nil)
+}
+
+func newAPIClientLog(base, token, proxyURL string, log *slog.Logger) *apiClient {
+	if log == nil {
+		log = slog.Default().With("component", "bot")
+	}
 	transport := &http.Transport{}
 	transport.DialContext = (&net.Dialer{Timeout: apiConnectTimeout}).DialContext
 	if u, err := parseProxyURL(proxyURL); err != nil {
-		log.Printf("gosopds: telebot invalid proxy %q: %v", proxyURL, err)
+		log.Warn("invalid proxy, connecting directly", "proxy", proxyURL, "error", err)
 	} else if u != nil {
-		applyProxy(transport, u)
+		applyProxy(transport, u, log)
 	}
 	return &apiClient{
 		base:  strings.TrimRight(base, "/"),
@@ -125,7 +132,7 @@ func proxyDefaultPort(scheme string) string {
 	}
 }
 
-func applyProxy(transport *http.Transport, u *url.URL) {
+func applyProxy(transport *http.Transport, u *url.URL, log *slog.Logger) {
 	if u.Scheme != "socks5" {
 		transport.Proxy = http.ProxyURL(u)
 		return
@@ -139,12 +146,12 @@ func applyProxy(transport *http.Transport, u *url.URL) {
 	}
 	dialer, err := proxy.SOCKS5("tcp", u.Host, auth, &net.Dialer{Timeout: apiConnectTimeout})
 	if err != nil {
-		log.Printf("gosopds: telebot socks5 proxy %s: %v", u.Host, err)
+		log.Warn("socks5 proxy failed, connecting directly", "host", u.Host, "error", err)
 		return
 	}
 	cd, ok := dialer.(proxy.ContextDialer)
 	if !ok {
-		log.Printf("gosopds: telebot socks5 proxy %s: context dialer unavailable", u.Host)
+		log.Warn("socks5 proxy: context dialer unavailable, connecting directly", "host", u.Host)
 		return
 	}
 	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {

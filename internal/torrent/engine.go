@@ -198,7 +198,7 @@ func (e *Engine) tick(ctx context.Context) {
 	if err != nil {
 		e.saveState(stateDoc{Status: StatusError, Error: err.Error()})
 		e.noteSyncError()
-		e.log.Error("torrent: meta parse failed", "error", err)
+		e.log.Error("meta parse failed", "error", err)
 		return
 	}
 	state := e.loadState()
@@ -216,9 +216,9 @@ func (e *Engine) tick(ctx context.Context) {
 			return
 		}
 		if !ok {
-			e.log.Info("torrent: tracked file list unreadable, verifying library again")
+			e.log.Info("tracked file list unreadable, verifying library again")
 		} else {
-			e.log.Info("torrent: library files missing or resized, verifying again",
+			e.log.Info("library files missing or resized, verifying again",
 				"infohash", peek.InfoHash)
 		}
 	}
@@ -226,7 +226,7 @@ func (e *Engine) tick(ctx context.Context) {
 		if !errors.Is(err, context.Canceled) {
 			e.noteSyncError()
 		}
-		e.log.Error("torrent: sync failed", "error", err)
+		e.log.Error("sync failed", "error", err)
 	}
 }
 
@@ -432,13 +432,13 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 		tracked, _ := e.loadTracked()
 		deleted := pruneTracked(tracked, meta, e.cfg.RootLib, e.log)
 		for _, p := range deleted {
-			e.log.Info("torrent: pruned file", "path", p)
+			e.log.Info("pruned file", "path", p)
 		}
 	}
 	e.saveTracked(meta)
 	e.saveState(stateDoc{Status: StatusDone, InfoHash: meta.InfoHash, Name: meta.Name,
 		Downloaded: meta.TotalSize, Total: meta.TotalSize, LastSync: store.NowRFC3339()})
-	e.log.Info("torrent: sync finished", "infohash", meta.InfoHash, "files", len(meta.Files),
+	e.log.Info("sync finished", "infohash", meta.InfoHash, "files", len(meta.Files),
 		"changed", len(meta.Changed), "bytes", meta.TotalSize)
 	if e.scan != nil {
 		e.scan("torrent_sync")
@@ -788,13 +788,13 @@ func verifyPlaced(ctx context.Context, meta *TorrentInfo, root string, log *slog
 	}
 	if len(bad) > 0 {
 		if log != nil {
-			log.Error("torrent: placed files still mismatch the torrent", "infohash", meta.InfoHash,
+			log.Error("placed files still mismatch the torrent", "infohash", meta.InfoHash,
 				"pieces", len(bad), "first", bad[0])
 		}
 		return fmt.Errorf("torrent: %d piece(s) mismatch after placement (first: %d)", len(bad), bad[0])
 	}
 	if log != nil {
-		log.Info("torrent: placed files verified", "infohash", meta.InfoHash, "pieces", len(hashList))
+		log.Info("placed files verified", "infohash", meta.InfoHash, "pieces", len(hashList))
 	}
 	return nil
 }
@@ -815,7 +815,7 @@ func (e *Engine) cleanupStaging(staging, infoHash string) {
 		name := en.Name()
 		if len(name) == 40 && isHexLower(name) && name != infoHash {
 			if err := os.RemoveAll(filepath.Join(staging, name)); err == nil {
-				e.log.Info("torrent: removed old staging dir", "infohash", name)
+				e.log.Info("removed old staging dir", "infohash", name)
 			}
 		}
 	}
@@ -844,7 +844,7 @@ func pruneTracked(tracked []trackedFile, meta *TorrentInfo, root string, log *sl
 		}
 		full := filepath.Join(root, f.Path)
 		if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
-			log.Warn("torrent: prune failed", "path", f.Path, "error", err)
+			log.Warn("prune failed", "path", f.Path, "error", err)
 			continue
 		}
 		deleted = append(deleted, f.Path)

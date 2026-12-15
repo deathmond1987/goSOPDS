@@ -77,7 +77,7 @@ func verifyLibrary(ctx context.Context, meta *TorrentInfo, pieceHashes []byte, p
 
 	if len(hashList) > 0 {
 		if log != nil {
-			log.Info("torrent: verify: hashing pieces", "pieces", len(hashList))
+			log.Info("verify: hashing pieces", "pieces", len(hashList))
 		}
 		workers := runtime.NumCPU()
 		if workers > 8 {
@@ -153,7 +153,7 @@ func verifyLibrary(ctx context.Context, meta *TorrentInfo, pieceHashes []byte, p
 		res.MissingBytes += pieceLenFor(total, pieceLen, p)
 	}
 	if log != nil {
-		log.Info("torrent: verify done", "files", len(layouts), "changed", len(res.Changed),
+		log.Info("verify done", "files", len(layouts), "changed", len(res.Changed),
 			"missing_bytes", res.MissingBytes)
 	}
 	return res, nil

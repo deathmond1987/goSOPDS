@@ -1,9 +1,8 @@
 package bot
 
 import (
-	"bytes"
 	"context"
-	"log"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,12 +80,9 @@ func TestNotifyChatsSkipsChatsOfDeniedUsers(t *testing.T) {
 }
 
 func TestPollWarnsAboutOpenBot(t *testing.T) {
-	var buf bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&buf)
-	defer log.SetOutput(old)
-
 	b, f, _ := newTestBot(t)
+	var logs syncLogBuffer
+	b.log = slog.New(slog.NewTextHandler(&logs, nil))
 	setSetting(t, b.st, "GOSOPDS_TELEBOT_API_BASE", f.server.URL)
 	f.queue(msgUpdate(41, 100, 100, "/start"))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -110,32 +106,30 @@ func TestPollWarnsAboutOpenBot(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("poll did not stop after cancel")
 	}
-	if !strings.Contains(buf.String(), "open to everyone") {
-		t.Fatalf("open-bot warning missing: %q", buf.String())
+	if !strings.Contains(logs.String(), "open to everyone") {
+		t.Fatalf("open-bot warning missing: %q", logs.String())
 	}
 }
 
 func TestWarnOpenBotOnce(t *testing.T) {
-	var buf bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&buf)
-	defer log.SetOutput(old)
-
 	b, _, _ := newTestBot(t)
+	var logs syncLogBuffer
+	b.log = slog.New(slog.NewTextHandler(&logs, nil))
 	open := loadBotSettings(b.st, b.cfg).clampDefaults()
 	open.allowedUsers = nil
 	b.warnOpenBot(open)
 	b.warnOpenBot(open)
-	if n := strings.Count(buf.String(), "open to everyone"); n != 1 {
-		t.Fatalf("warning logged %d times, want 1: %q", n, buf.String())
+	if n := strings.Count(logs.String(), "open to everyone"); n != 1 {
+		t.Fatalf("warning logged %d times, want 1: %q", n, logs.String())
 	}
 
 	b2, _, _ := newTestBot(t)
+	var logs2 syncLogBuffer
+	b2.log = slog.New(slog.NewTextHandler(&logs2, nil))
 	setSetting(t, b2.st, "GOSOPDS_TELEBOT_ALLOWED_USERS", "100")
 	bs := loadBotSettings(b2.st, b2.cfg).clampDefaults()
-	buf.Reset()
 	b2.warnOpenBot(bs)
-	if strings.Contains(buf.String(), "open to everyone") {
-		t.Fatalf("warning expected only for an empty allowlist: %q", buf.String())
+	if strings.Contains(logs2.String(), "open to everyone") {
+		t.Fatalf("warning expected only for an empty allowlist: %q", logs2.String())
 	}
 }

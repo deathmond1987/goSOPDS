@@ -16,6 +16,8 @@ import (
 	"gosopds/internal/store"
 )
 
+var webLog = slog.Default().With("component", "web")
+
 type adminSettingItem struct {
 	settings.Def
 	Value    string `json:"value"`
@@ -158,7 +160,7 @@ func parseBoolSetting(key, v string, def bool) bool {
 	case "0", "false", "no", "off":
 		return false
 	}
-	slog.Warn("web: invalid boolean setting value, keeping current", "key", key, "value", v)
+	webLog.Warn("invalid boolean setting value, keeping current", "key", key, "value", v)
 	return def
 }
 

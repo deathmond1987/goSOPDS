@@ -146,9 +146,9 @@ func (f *anacrolixFetcher) open(key string, spec *torrent.TorrentSpec, req Fetch
 	if p := strings.TrimSpace(req.Proxy); p != "" {
 		proxyAddr, auth, remoteDNS, err := parseSocks5ProxyURL(p)
 		if err != nil {
-			f.log.Warn("torrent: proxy ignored for dht and utp, connecting directly", "error", err)
+			f.log.Warn("proxy ignored for dht and utp, connecting directly", "error", err)
 		} else {
-			f.log.Info("torrent: socks5 proxy for dht and utp", "proxy", proxyAddr, "remote_dns", remoteDNS)
+			f.log.Info("socks5 proxy for dht and utp", "proxy", proxyAddr, "remote_dns", remoteDNS)
 			cfg.ListenPacket = func(network, addr string) (net.PacketConn, error) {
 				return newSocksUDPConn(sctx, proxyAddr, auth, remoteDNS)
 			}
@@ -188,14 +188,14 @@ func (f *anacrolixFetcher) awaitInfo(ctx context.Context, t *torrent.Torrent, on
 	for {
 		select {
 		case <-t.GotInfo():
-			f.log.Info("torrent: metadata received", "peers", t.Stats().TotalPeers,
+			f.log.Info("metadata received", "peers", t.Stats().TotalPeers,
 				"elapsed", time.Since(start).Round(time.Second))
 			return nil
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick.C:
 			st := t.Stats()
-			f.log.Info("torrent: waiting for metadata", "peers", st.TotalPeers,
+			f.log.Info("waiting for metadata", "peers", st.TotalPeers,
 				"pending", st.PendingPeers, "elapsed", time.Since(start).Round(time.Second))
 			if onPeers != nil {
 				onPeers(st.TotalPeers)
@@ -217,33 +217,33 @@ func (f *anacrolixFetcher) saveMetainfo(dir string, t *torrent.Torrent) {
 	}
 	name := filepath.Join(dir, t.InfoHash().HexString()+".torrent")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		f.log.Warn("torrent: cannot save metainfo", "error", err)
+		f.log.Warn("cannot save metainfo", "error", err)
 		return
 	}
 	tmp := name + ".tmp"
 	fh, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
-		f.log.Warn("torrent: cannot save metainfo", "error", err)
+		f.log.Warn("cannot save metainfo", "error", err)
 		return
 	}
 	werr := mi.Write(fh)
 	cerr := fh.Close()
 	if werr != nil {
 		os.Remove(tmp)
-		f.log.Warn("torrent: cannot save metainfo", "error", werr)
+		f.log.Warn("cannot save metainfo", "error", werr)
 		return
 	}
 	if cerr != nil {
 		os.Remove(tmp)
-		f.log.Warn("torrent: cannot save metainfo", "error", cerr)
+		f.log.Warn("cannot save metainfo", "error", cerr)
 		return
 	}
 	if err := os.Rename(tmp, name); err != nil {
 		os.Remove(tmp)
-		f.log.Warn("torrent: cannot save metainfo", "error", err)
+		f.log.Warn("cannot save metainfo", "error", err)
 		return
 	}
-	f.log.Info("torrent: metainfo saved", "path", name)
+	f.log.Info("metainfo saved", "path", name)
 }
 
 // loadMetainfo достаёт сохранённый .torrent раздачи. Файл лежит под именем
@@ -283,10 +283,10 @@ func (f *anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torren
 		if mi, ok := loadMetainfo(req.MetaDir, s.InfoHash.HexString()); ok {
 			cs, err := torrent.TorrentSpecFromMetaInfoErr(mi)
 			if err != nil {
-				f.log.Warn("torrent: saved metainfo ignored, using magnet", "error", err)
+				f.log.Warn("saved metainfo ignored, using magnet", "error", err)
 			} else {
 				spec = cs
-				f.log.Info("torrent: reusing saved metainfo", "infohash", s.InfoHash.HexString())
+				f.log.Info("reusing saved metainfo", "infohash", s.InfoHash.HexString())
 			}
 		}
 	} else {
@@ -337,10 +337,10 @@ func (f *anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torren
 	}
 	meta.Changed = vr.Changed
 	if len(vr.Changed) == 0 {
-		f.log.Info("torrent: library already in sync", "infohash", meta.InfoHash, "pieces", meta.PieceCount)
+		f.log.Info("library already in sync", "infohash", meta.InfoHash, "pieces", meta.PieceCount)
 		return meta, nil
 	}
-	f.log.Info("torrent: delta download", "infohash", meta.InfoHash,
+	f.log.Info("delta download", "infohash", meta.InfoHash,
 		"changed_files", len(vr.Changed), "missing_bytes", vr.MissingBytes)
 	st.SetHave(vr.Have)
 	if err := sess.openStorage(ctx); err != nil {
@@ -399,7 +399,7 @@ func (f *anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torren
 			if err := placeOne(oi); err != nil {
 				return nil, err
 			}
-			f.log.Info("torrent: placed file", "path", layouts[oi].Rel,
+			f.log.Info("placed file", "path", layouts[oi].Rel,
 				"progress", fmt.Sprintf("%d/%d", done+1, len(order)))
 			done++
 			placed = true

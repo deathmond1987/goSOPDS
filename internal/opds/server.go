@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -104,6 +105,12 @@ type Server struct {
 
 func NewServer(st *store.Store, cv *covers.Cache, cfg config.Config) *Server {
 	return &Server{st: st, cv: cv, cfg: cfg, conv: converter.New(nil), convSem: make(chan struct{}, maxConcurrentConverts)}
+}
+
+func (s *Server) SetConverterLog(log *slog.Logger) {
+	if log != nil {
+		s.conv = converter.New(log)
+	}
 }
 
 func (s *Server) Register(mux *http.ServeMux) {

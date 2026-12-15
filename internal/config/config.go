@@ -13,6 +13,8 @@ import (
 
 const IncompleteDirName = "incomplete"
 
+var cfgLog = slog.Default().With("component", "config")
+
 const (
 	// scanWorkerReserve — ядра, которые остаются писателю bbolt, HTTP и сервисным
 	// горутинам: скан упирается в однопоточного писателя, гнать в него все ядра смысла нет.
@@ -94,14 +96,14 @@ func Load() Config {
 	scanLogEvery, err := time.ParseDuration(envOr("GOSOPDS_SCAN_LOG_EVERY", "5s"))
 	if err != nil || scanLogEvery <= 0 {
 		if err != nil {
-			slog.Warn("config: invalid duration env value, using default", "key", "GOSOPDS_SCAN_LOG_EVERY", "value", os.Getenv("GOSOPDS_SCAN_LOG_EVERY"))
+			cfgLog.Warn("invalid duration env value, using default", "key", "GOSOPDS_SCAN_LOG_EVERY", "value", os.Getenv("GOSOPDS_SCAN_LOG_EVERY"))
 		}
 		scanLogEvery = 5 * time.Second
 	}
 	watchEvery, err := time.ParseDuration(envOr("GOSOPDS_SCAN_WATCH_INTERVAL", "60s"))
 	if err != nil || watchEvery < 5*time.Second {
 		if err != nil {
-			slog.Warn("config: invalid duration env value, using default", "key", "GOSOPDS_SCAN_WATCH_INTERVAL", "value", os.Getenv("GOSOPDS_SCAN_WATCH_INTERVAL"))
+			cfgLog.Warn("invalid duration env value, using default", "key", "GOSOPDS_SCAN_WATCH_INTERVAL", "value", os.Getenv("GOSOPDS_SCAN_WATCH_INTERVAL"))
 		}
 		watchEvery = 60 * time.Second
 	}
@@ -181,7 +183,7 @@ func envBool(key string, def bool) bool {
 	case "0", "false", "no", "off":
 		return false
 	}
-	slog.Warn("config: invalid boolean env value, using default", "key", key, "value", v, "default", def)
+	cfgLog.Warn("invalid boolean env value, using default", "key", key, "value", v, "default", def)
 	return def
 }
 
@@ -192,7 +194,7 @@ func envInt(key string, def int) int {
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil {
-		slog.Warn("config: invalid integer env value, using default", "key", key, "value", v, "default", def)
+		cfgLog.Warn("invalid integer env value, using default", "key", key, "value", v, "default", def)
 		return def
 	}
 	return n
@@ -205,7 +207,7 @@ func envInt64(key string, def int64) int64 {
 	}
 	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
-		slog.Warn("config: invalid integer env value, using default", "key", key, "value", v, "default", def)
+		cfgLog.Warn("invalid integer env value, using default", "key", key, "value", v, "default", def)
 		return def
 	}
 	return n

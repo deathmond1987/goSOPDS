@@ -111,7 +111,7 @@ func (t *resyncTrigger) request() {
 func (t *resyncTrigger) run() {
 	defer t.settle()
 	if err := t.resync(); err != nil {
-		t.log.Warn("booktracker: resync failed", "error", err)
+		t.log.Warn("resync failed", "error", err)
 	}
 }
 
@@ -137,7 +137,7 @@ func attachBooktracker(w *booktracker.Watcher, st *store.Store, cfg config.Confi
 				return
 			}
 			if errs := bot.Notify(st, cfg, text); len(errs) > 0 {
-				log.Warn("booktracker: не удалось отправить уведомление в telegram", "errors", errs)
+				log.Warn("не удалось отправить уведомление в telegram", "errors", errs)
 			}
 		})
 	})
@@ -152,10 +152,15 @@ func Run(ctx context.Context, args []string) error {
 	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	srvLog := log.With("component", "serve")
+	scanLog := log.With("component", "scan")
+	watchLog := log.With("component", "watch")
+	cronLog := log.With("component", "cron")
+	btLog := log.With("component", "booktracker")
 	bg := newBGGroup(ctx)
 	cronStop := func() {}
 	defer func() {
-		stopBackground(bg, cronStop, st.Close, bgShutdownTimeout, log)
+		stopBackground(bg, cronStop, st.Close, bgShutdownTimeout, srvLog)
 	}()
 
 	web.ApplyConfigOverrides(&cfg, st)
@@ -175,41 +180,41 @@ func Run(ctx context.Context, args []string) error {
 
 	cv := covers.NewCache(st, cfg)
 
-	trEngine := torrent.NewEngine(st, cfg, log)
+	trEngine := torrent.NewEngine(st, cfg, log.With("component", "torrent"))
 
-	bg.start(func() { search.BackfillTitles(bg.ctx, st, log) })
+	bg.start(func() { search.BackfillTitles(bg.ctx, st, log.With("component", "backfill")) })
 	liveCfg := func() config.Config {
 		c := cfg
 		web.ApplyLiveOverrides(&c, st)
 		return c
 	}
 	scans := newScanQueue()
-	runScan := func(source string) { scans.request(source, log) }
+	runScan := func(source string) { scans.request(source, scanLog) }
 	bg.start(func() {
 		scans.run(bg.ctx, func(source string) {
-			log.Info("scan started", "source", source)
-			s := scan.New(st, liveCfg(), log)
+			scanLog.Info("scan started", "source", source)
+			s := scan.New(st, liveCfg(), scanLog)
 			stats, err := s.Scan(bg.ctx)
 			if err != nil {
-				log.Error("scan failed", "source", source, "error", err)
+				scanLog.Error("scan failed", "source", source, "error", err)
 				return
 			}
-			log.Info("scan finished", "source", source,
+			scanLog.Info("scan finished", "source", source,
 				"added", stats.BooksAdded.Load(),
 				"unchanged", stats.BooksUnchanged.Load(),
 				"deleted", stats.BooksDeleted.Load(),
 				"bad_files", stats.BadFiles.Load(),
 				"files_done", stats.FilesDone.Load(), "files_total", stats.FilesTotal.Load(),
 				"elapsed", stats.Elapsed.String())
-		}, log)
+		}, scanLog)
 	})
 	if cfg.ScanStartDirectly {
 		bg.start(func() { runScan("start_directly") })
 	}
 	if cfg.ScanWatch {
-		log.Info("watch: started", "interval", cfg.ScanWatchInterval.String())
+		watchLog.Info("started", "interval", cfg.ScanWatchInterval.String())
 	} else {
-		log.Info("watch: off at start, GOSOPDS_SCAN_WATCH is re-read from settings on every tick")
+		watchLog.Info("off at start, GOSOPDS_SCAN_WATCH is re-read from settings on every tick")
 	}
 	bg.start(func() {
 		for {
@@ -228,7 +233,7 @@ func Run(ctx context.Context, args []string) error {
 					continue
 				}
 				if pending := scan.FindPendingInpx(st, live); len(pending) > 0 {
-					log.Info("watch: pending inpx detected", "count", len(pending))
+					watchLog.Info("pending inpx detected", "count", len(pending))
 					runScan("watch_inpx")
 				}
 			}
@@ -238,11 +243,11 @@ func Run(ctx context.Context, args []string) error {
 	c := newScheduler(cfg, func() {
 		n, err := auth.PurgeSessions(st)
 		if err != nil {
-			log.Warn("session purge failed", "error", err)
+			cronLog.Warn("session purge failed", "error", err)
 		} else if n > 0 {
-			log.Info("purged expired sessions", "count", n)
+			cronLog.Info("purged expired sessions", "count", n)
 		}
-	}, func() { runScan("cron") }, log)
+	}, func() { runScan("cron") }, cronLog)
 	c.Start()
 	stopped := make(chan struct{})
 	cronStop = func() { close(stopped) }
@@ -251,35 +256,36 @@ func Run(ctx context.Context, args []string) error {
 		<-c.Stop().Done()
 	})
 	if cfg.ScanScheduled {
-		log.Info("scan scheduler started", "spec", spec)
+		cronLog.Info("scan scheduler started", "spec", spec)
 	} else {
-		log.Info("scheduled scan disabled: GOSOPDS_SCAN_SCHEDULED=false, cron keeps session purge only")
+		cronLog.Info("scheduled scan disabled: GOSOPDS_SCAN_SCHEDULED=false, cron keeps session purge only")
 	}
 	if cfg.TelebotEnable {
-		botDone := bot.Start(bg.ctx, st, cv, cfg)
+		botDone := bot.Start(bg.ctx, st, cv, cfg, log.With("component", "bot"))
 		bg.start(func() { <-botDone })
-		log.Info("telegram bot started")
+		srvLog.Info("telegram bot started")
 	} else {
-		log.Info("telegram bot disabled", "reason", "GOSOPDS_TELEBOT_ENABLE=false")
+		srvLog.Info("telegram bot disabled", "reason", "GOSOPDS_TELEBOT_ENABLE=false")
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthz(st))
 	opdsSrv := opds.NewServer(st, cv, cfg)
+	opdsSrv.SetConverterLog(log.With("component", "converter"))
 	opdsSrv.Register(mux)
 	webSrv := web.NewServer(st, cv, cfg)
 	webSrv.SetBaseContext(bg.ctx)
 	if _, explicit := os.LookupEnv("GOSOPDS_TORRENT_MAGNET"); !explicit {
 		if err := torrent.SeedDefaultMagnet(st); err != nil {
-			log.Warn("gosopds: не удалось записать magnet по умолчанию", "error", err)
+			srvLog.Warn("не удалось записать magnet по умолчанию", "error", err)
 		}
 	}
 	trEngine.SetScanCallback(runScan)
 	bg.start(func() { trEngine.Run(bg.ctx) })
 	webSrv.SetTorrentEngine(trEngine)
-	btWatcher := booktracker.NewWatcher(st, log)
-	btResync := newResyncTrigger(bg.start, func() error { return trEngine.Resync(bg.ctx) }, log)
-	attachBooktracker(btWatcher, st, cfg, bg, log, btResync.request)
+	btWatcher := booktracker.NewWatcher(st, btLog)
+	btResync := newResyncTrigger(bg.start, func() error { return trEngine.Resync(bg.ctx) }, btLog)
+	attachBooktracker(btWatcher, st, cfg, bg, btLog, btResync.request)
 	bg.start(func() { btWatcher.Run(bg.ctx) })
 	webSrv.SetBooktrackerWatcher(btWatcher)
 	webSrv.Register(mux)
