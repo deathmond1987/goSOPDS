@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,15 +32,16 @@ const (
 )
 
 type stateDoc struct {
-	InfoHash   string `json:"infohash,omitempty"`
-	Status     string `json:"status"`
-	Name       string `json:"name,omitempty"`
-	Downloaded int64  `json:"downloaded"`
-	Total      int64  `json:"total"`
-	Peers      int    `json:"peers"`
-	LastSync   string `json:"last_sync,omitempty"`
-	Error      string `json:"error,omitempty"`
-	UpdatedAt  int64  `json:"updated_at,omitempty"`
+	InfoHash   string  `json:"infohash,omitempty"`
+	Status     string  `json:"status"`
+	Name       string  `json:"name,omitempty"`
+	Downloaded int64   `json:"downloaded"`
+	Total      int64   `json:"total"`
+	Peers      int     `json:"peers"`
+	LastSync   string  `json:"last_sync,omitempty"`
+	Error      string  `json:"error,omitempty"`
+	UpdatedAt  int64   `json:"updated_at,omitempty"`
+	Speed      float64 `json:"speed,omitempty"`
 }
 
 type Status struct {
@@ -59,12 +59,10 @@ type torrentSettings struct {
 	prune       bool
 	dir         string
 	proxy       string
-
-	syncTimeout time.Duration
 }
 
 func loadTorrentSettings(st *store.Store) torrentSettings {
-	s := torrentSettings{prune: true, syncTimeout: defaultSyncTimeout}
+	s := torrentSettings{prune: true}
 	_ = st.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte(bucketNameSettings))
 		get := func(key string, dst *string) {
@@ -85,11 +83,6 @@ func loadTorrentSettings(st *store.Store) torrentSettings {
 				s.prune = rec.Value != "false"
 			}
 		}
-		timeout := ""
-		get("GOSOPDS_TORRENT_SYNC_TIMEOUT", &timeout)
-		if secs, err := strconv.Atoi(strings.TrimSpace(timeout)); err == nil && secs >= 0 {
-			s.syncTimeout = time.Duration(secs) * time.Second
-		}
 		return nil
 	})
 	return s
@@ -98,11 +91,11 @@ func loadTorrentSettings(st *store.Store) torrentSettings {
 const bucketNameSettings = "settings"
 
 const (
-	defaultSyncTimeout = 30 * time.Minute
 	syncBackoffBase    = 30 * time.Second
 	syncBackoffCap     = 15 * time.Minute
 	progressWriteEvery = 5 * time.Second
-	scanDeferWindow    = 15 * time.Minute
+	speedWindowSec     = 10.0
+	speedStaleAfter    = 15 * time.Second
 )
 
 type FetchRequest struct {
@@ -134,6 +127,10 @@ type Engine struct {
 
 	syncErrors   int
 	backoffUntil time.Time
+
+	progBytes int64
+	progAt    time.Time
+	speed     float64
 }
 
 func NewEngine(st *store.Store, cfg config.Config, log *slog.Logger) *Engine {
@@ -143,40 +140,6 @@ func NewEngine(st *store.Store, cfg config.Config, log *slog.Logger) *Engine {
 func (e *Engine) SetScanCallback(fn func(source string)) { e.scan = fn }
 
 func (e *Engine) SetFetcher(f Fetcher) { e.fetcher = f }
-
-func (e *Engine) ScanDeferred(source string) bool {
-	if source == "torrent_sync" {
-		return false
-	}
-	e.mu.Lock()
-	running := e.cancelFn != nil
-	e.mu.Unlock()
-	if running {
-		return true
-	}
-	st := e.loadState()
-	switch st.Status {
-	case StatusVerifying, StatusFetching, StatusPlacing:
-	default:
-		return false
-	}
-	if st.UpdatedAt == 0 {
-		return false
-	}
-	return time.Since(time.Unix(st.UpdatedAt, 0)) < scanDeferWindow
-}
-
-func (e *Engine) RestampActiveState() {
-	s := loadTorrentSettings(e.st)
-	if s.magnet == "" && s.torrentPath == "" {
-		return
-	}
-	st := e.loadState()
-	switch st.Status {
-	case StatusVerifying, StatusFetching, StatusPlacing:
-		e.saveState(st)
-	}
-}
 
 func (e *Engine) StagingDir(s torrentSettings) string {
 	if s.dir != "" {
@@ -261,12 +224,24 @@ func (e *Engine) SyncNow(ctx context.Context) error {
 
 func (e *Engine) Stop() bool {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.cancelFn == nil {
-		return false
+	cancel := e.cancelFn
+	e.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	e.cancelFn()
-	return true
+	e.dropSession()
+	return cancel != nil
+}
+
+// sessionDropper — фетчеры, которые держат torrent-клиент между циклами.
+type sessionDropper interface {
+	Close()
+}
+
+func (e *Engine) dropSession() {
+	if d, ok := e.fetcher.(sessionDropper); ok {
+		d.Close()
+	}
 }
 
 func (e *Engine) Resync(ctx context.Context) error {
@@ -344,20 +319,16 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 		e.mu.Unlock()
 		return fmt.Errorf("torrent sync already running")
 	}
-	base, cancel := context.WithCancel(ctx)
+	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cctx := base
-	if s.syncTimeout > 0 {
-		var tcancel context.CancelFunc
-		cctx, tcancel = context.WithTimeout(base, s.syncTimeout)
-		defer tcancel()
-	}
 	stopped := make(chan struct{})
 	e.cancelFn = cancel
 	e.syncDone = stopped
+	e.progBytes, e.progAt, e.speed = 0, time.Time{}, 0
 	var verifyGate, downloadGate progressGate
 	e.mu.Unlock()
 	defer func() {
+		e.resetProgress()
 		e.mu.Lock()
 		e.cancelFn = nil
 		e.syncDone = nil
@@ -382,6 +353,7 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 				Downloaded: done, Total: total})
 		},
 		Progress: func(downloaded, total int64, peers int) {
+			e.noteProgress(downloaded)
 			if !downloadGate.allow(progressWriteEvery) {
 				return
 			}
@@ -391,10 +363,10 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			e.saveState(stateDoc{Status: StatusStopped, InfoHash: peek.InfoHash, Name: peek.Name})
+			e.saveStateKeepProgress(stateDoc{Status: StatusStopped, InfoHash: peek.InfoHash, Name: peek.Name})
 			return err
 		}
-		e.saveState(stateDoc{Status: StatusError, InfoHash: peek.InfoHash, Name: peek.Name, Error: err.Error()})
+		e.saveStateKeepProgress(stateDoc{Status: StatusError, InfoHash: peek.InfoHash, Name: peek.Name, Error: err.Error()})
 		return fmt.Errorf("torrent: fetch: %w", err)
 	}
 
@@ -403,12 +375,12 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 			Downloaded: meta.TotalSize, Total: meta.TotalSize})
 		if !meta.Placed {
 			if err := placeChanged(staging, meta, e.cfg.RootLib); err != nil {
-				e.saveState(stateDoc{Status: StatusError, InfoHash: meta.InfoHash, Name: meta.Name, Error: err.Error()})
+				e.saveStateKeepProgress(stateDoc{Status: StatusError, InfoHash: meta.InfoHash, Name: meta.Name, Error: err.Error()})
 				return fmt.Errorf("torrent: place: %w", err)
 			}
 		}
 		if err := verifyPlaced(cctx, meta, e.cfg.RootLib, e.log); err != nil {
-			e.saveState(stateDoc{Status: StatusError, InfoHash: meta.InfoHash, Name: meta.Name, Error: err.Error()})
+			e.saveStateKeepProgress(stateDoc{Status: StatusError, InfoHash: meta.InfoHash, Name: meta.Name, Error: err.Error()})
 			return fmt.Errorf("torrent: verify placed: %w", err)
 		}
 	}
@@ -452,6 +424,30 @@ func (e *Engine) saveState(doc stateDoc) {
 	})
 }
 
+// saveStateKeepProgress writes doc but carries over the last known download
+// figures when they belong to the same torrent, so a failure does not blank the
+// card out to zero bytes.
+func (e *Engine) saveStateKeepProgress(doc stateDoc) {
+	prev := e.loadState()
+	if prev.InfoHash == "" || prev.InfoHash != doc.InfoHash {
+		e.saveState(doc)
+		return
+	}
+	if doc.Downloaded == 0 {
+		doc.Downloaded = prev.Downloaded
+	}
+	if doc.Total == 0 {
+		doc.Total = prev.Total
+	}
+	if doc.Peers == 0 {
+		doc.Peers = prev.Peers
+	}
+	if doc.Name == "" {
+		doc.Name = prev.Name
+	}
+	e.saveState(doc)
+}
+
 func (e *Engine) loadTracked() []string {
 	var out []string
 	_ = e.st.View(func(tx *bolt.Tx) error {
@@ -479,14 +475,52 @@ func (e *Engine) saveTracked(meta *TorrentInfo) {
 
 func (e *Engine) Status() Status {
 	s := loadTorrentSettings(e.st)
+	state := e.loadState()
+	state.Speed = e.currentSpeed()
 	return Status{
 		Prune:           s.prune,
 		HasMagnet:       s.magnet != "",
 		TorrentPath:     s.torrentPath,
 		StagingDir:      e.StagingDir(s),
 		ProxyConfigured: s.proxy != "",
-		State:           e.loadState(),
+		State:           state,
 	}
+}
+
+func (e *Engine) noteProgress(downloaded int64) {
+	now := time.Now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.progAt.IsZero() || downloaded < e.progBytes {
+		e.progBytes, e.progAt = downloaded, now
+		return
+	}
+	dt := now.Sub(e.progAt).Seconds()
+	if dt <= 0 {
+		return
+	}
+	inst := float64(downloaded-e.progBytes) / dt
+	if e.speed <= 0 {
+		e.speed = inst
+	} else {
+		e.speed += (dt / (dt + speedWindowSec)) * (inst - e.speed)
+	}
+	e.progBytes, e.progAt = downloaded, now
+}
+
+func (e *Engine) resetProgress() {
+	e.mu.Lock()
+	e.progBytes, e.progAt, e.speed = 0, time.Time{}, 0
+	e.mu.Unlock()
+}
+
+func (e *Engine) currentSpeed() float64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.progAt.IsZero() || time.Since(e.progAt) > speedStaleAfter {
+		return 0
+	}
+	return e.speed
 }
 
 func topDir(meta *TorrentInfo) string {

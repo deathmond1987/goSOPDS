@@ -86,6 +86,7 @@ func TestAnacrolixFetchAllPresent(t *testing.T) {
 	tpath, _ := buildTestTorrent(t, tmp, "", files, contents)
 
 	f := NewAnacrolixFetcher(discardLogger())
+	t.Cleanup(f.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	m, err := f.Fetch(ctx, FetchRequest{TorrentPath: tpath, StagingDir: staging, LibraryRoot: lib})
@@ -129,6 +130,7 @@ func TestAnacrolixFetchDeltaWaitsForPeers(t *testing.T) {
 	tpath, _ := buildTestTorrent(t, tmp, "", files, contents)
 
 	f := NewAnacrolixFetcher(discardLogger())
+	t.Cleanup(f.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	m, err := f.Fetch(ctx, FetchRequest{TorrentPath: tpath, StagingDir: staging, LibraryRoot: lib})
@@ -276,6 +278,7 @@ func TestFetcherSequentialDelta(t *testing.T) {
 	mu.Unlock()
 
 	f := NewAnacrolixFetcher(discardLogger())
+	t.Cleanup(f.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	m, err := f.Fetch(ctx, FetchRequest{TorrentPath: tpath, StagingDir: staging, LibraryRoot: lib})
@@ -284,6 +287,9 @@ func TestFetcherSequentialDelta(t *testing.T) {
 	}
 	if !m.Placed {
 		t.Fatal("Placed = false")
+	}
+	if f.sess != nil {
+		t.Fatal("session must not stay cached after files were placed")
 	}
 	got, err := os.ReadFile(filepath.Join(lib, "b.fb2"))
 	if err != nil {
@@ -302,5 +308,110 @@ func TestFetcherSequentialDelta(t *testing.T) {
 	})
 	if remain != 0 {
 		t.Fatalf("pieces left in store after placement: %d", remain)
+	}
+}
+
+func TestAnacrolixFetcherReusesClientBetweenCycles(t *testing.T) {
+	tmp := t.TempDir()
+	lib := filepath.Join(tmp, "lib")
+	staging := filepath.Join(tmp, "staging")
+	if err := os.MkdirAll(lib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := makePattern(40000)
+	files := []TorrentFile{{Path: "Pack/a.fb2", Size: int64(len(a))}}
+	contents := map[string][]byte{"Pack/a.fb2": a}
+	if err := os.WriteFile(filepath.Join(lib, "a.fb2"), a, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tpath, _ := buildTestTorrent(t, tmp, "", files, contents)
+
+	f := NewAnacrolixFetcher(discardLogger())
+	t.Cleanup(f.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	req := FetchRequest{TorrentPath: tpath, StagingDir: staging, LibraryRoot: lib}
+	if _, err := f.Fetch(ctx, req); err != nil {
+		t.Fatalf("first Fetch: %v", err)
+	}
+	sess := f.sess
+	if sess == nil {
+		t.Fatal("session must stay cached while nothing was placed")
+	}
+	if _, err := f.Fetch(ctx, req); err != nil {
+		t.Fatalf("second Fetch: %v", err)
+	}
+	if f.sess != sess {
+		t.Fatal("second cycle must reuse the same client instead of rebuilding it")
+	}
+	f.Close()
+	if f.sess != nil {
+		t.Fatal("Close must release the cached client")
+	}
+}
+
+func TestAnacrolixFetcherCloseWhenIdleDoesNotDefeatNextCycle(t *testing.T) {
+	tmp := t.TempDir()
+	lib := filepath.Join(tmp, "lib")
+	staging := filepath.Join(tmp, "staging")
+	if err := os.MkdirAll(lib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := makePattern(40000)
+	files := []TorrentFile{{Path: "Pack/a.fb2", Size: int64(len(a))}}
+	contents := map[string][]byte{"Pack/a.fb2": a}
+	if err := os.WriteFile(filepath.Join(lib, "a.fb2"), a, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tpath, _ := buildTestTorrent(t, tmp, "", files, contents)
+
+	f := NewAnacrolixFetcher(discardLogger())
+	t.Cleanup(f.Close)
+	f.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	req := FetchRequest{TorrentPath: tpath, StagingDir: staging, LibraryRoot: lib}
+	if _, err := f.Fetch(ctx, req); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if f.sess == nil {
+		t.Fatal("Close during idle must not discard the client built by the next cycle")
+	}
+}
+
+func TestClientSessionOpensStorageOnce(t *testing.T) {
+	tmp := t.TempDir()
+	lib := filepath.Join(tmp, "lib")
+	staging := filepath.Join(tmp, "staging")
+	if err := os.MkdirAll(lib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := makePattern(40000)
+	files := []TorrentFile{{Path: "Pack/a.fb2", Size: int64(len(a))}}
+	contents := map[string][]byte{"Pack/a.fb2": a}
+	tpath, _ := buildTestTorrent(t, tmp, "", files, contents)
+
+	mi, err := metainfo.LoadFromFile(tpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := torrent.TorrentSpecFromMetaInfoErr(mi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := FetchRequest{TorrentPath: tpath, StagingDir: staging, LibraryRoot: lib}
+	f := NewAnacrolixFetcher(discardLogger())
+	t.Cleanup(f.Close)
+	sess, err := f.open(sessionKey(spec, req), spec, req)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(sess.close)
+	ctx := context.Background()
+	if err := sess.openStorage(ctx); err != nil {
+		t.Fatalf("first openStorage: %v", err)
+	}
+	if err := sess.openStorage(ctx); err != nil {
+		t.Fatalf("reused session must not try to open storage twice: %v", err)
 	}
 }

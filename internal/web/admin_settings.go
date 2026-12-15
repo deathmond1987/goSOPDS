@@ -168,10 +168,18 @@ func parseIntSetting(v string) (int, bool) {
 }
 
 func ApplyConfigOverrides(cfg *config.Config, st *store.Store) {
+	applyOverrides(cfg, st, func(d settings.Def) bool { return d.Restart || d.Live })
+}
+
+func ApplyLiveOverrides(cfg *config.Config, st *store.Store) {
+	applyOverrides(cfg, st, func(d settings.Def) bool { return d.Live })
+}
+
+func applyOverrides(cfg *config.Config, st *store.Store, want func(settings.Def) bool) {
 	_ = st.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("settings"))
 		for _, d := range settings.Registry {
-			if !d.Restart {
+			if !want(d) {
 				continue
 			}
 			v, ok := bucketSettingGet(b, d.Key)
@@ -179,8 +187,6 @@ func ApplyConfigOverrides(cfg *config.Config, st *store.Store) {
 				continue
 			}
 			switch d.Key {
-			case "GOSOPDS_ROOT_LIB":
-				cfg.RootLib = v
 			case "GOSOPDS_TEMP_DIR":
 				cfg.TempDir = v
 			case "GOSOPDS_BOOK_EXTENSIONS":
@@ -200,10 +206,6 @@ func ApplyConfigOverrides(cfg *config.Config, st *store.Store) {
 			case "GOSOPDS_COVER_EXTRACT_CONCURRENCY":
 				if n, ok := parseIntSetting(v); ok && n > 0 {
 					cfg.CoverExtractConc = n
-				}
-			case "GOSOPDS_SCAN_WORKERS":
-				if n, ok := parseIntSetting(v); ok && n > 0 {
-					cfg.ScanWorkers = n
 				}
 			case "GOSOPDS_COVER_THUMB_SIZE":
 				if n, ok := parseIntSetting(v); ok && n >= 50 && n <= 4000 {

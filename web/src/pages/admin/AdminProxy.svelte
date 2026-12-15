@@ -26,11 +26,8 @@
     result = ''
     try {
       const d = await api.adminTelegramTest()
-      if (d.ok) {
-        result = d.username ? `Соединение OK: @${d.username}` : d.message || 'Соединение OK'
-      } else {
-        result = `Ошибка: ${d.error}`
-      }
+      const verdict = d.message || (d.ok ? 'Соединение работает' : 'Соединение не работает')
+      result = d.ok || !d.error ? verdict : `${verdict}: ${d.error}`
     } catch (e) {
       result = `Ошибка: ${e.message}`
     } finally {

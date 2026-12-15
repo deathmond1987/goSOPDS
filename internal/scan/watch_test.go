@@ -26,7 +26,7 @@ func TestFindPendingInpx(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	cfg := config.Config{RootLib: lib}
+	cfg := config.Config{RootLib: lib, InpxEnable: true}
 
 	pending := FindPendingInpx(st, cfg)
 	if len(pending) != 2 {
@@ -55,5 +55,21 @@ func TestFindPendingInpx(t *testing.T) {
 	pending = FindPendingInpx(st, cfg)
 	if len(pending) != 2 {
 		t.Fatalf("pending after resize = %d, want 2", len(pending))
+	}
+}
+
+func TestFindPendingInpxSkippedWhenInpxDisabled(t *testing.T) {
+	lib := t.TempDir()
+	buildInpx(t, filepath.Join(lib, "a.inpx"), "rec\n")
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.bolt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	if pending := FindPendingInpx(st, config.Config{RootLib: lib}); len(pending) != 0 {
+		t.Fatalf("pending with inpx import disabled = %+v, want empty", pending)
+	}
+	if pending := FindPendingInpx(st, config.Config{RootLib: lib, InpxEnable: true}); len(pending) != 1 {
+		t.Fatalf("pending with inpx import enabled = %d, want 1", len(pending))
 	}
 }

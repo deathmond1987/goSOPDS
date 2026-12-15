@@ -94,3 +94,53 @@ func TestLoadIntEnvValidPassthrough(t *testing.T) {
 		t.Errorf("cfg = %+v, want workers=8 thumb=400 maxfilesize=1024", c)
 	}
 }
+
+func TestLoadScanWorkersAutoWithinBounds(t *testing.T) {
+	t.Setenv("GOSOPDS_SCAN_WORKERS", "")
+	if n := Load().ScanWorkers; n < 1 || n > scanWorkerMax {
+		t.Fatalf("auto workers = %d, want 1..%d", n, scanWorkerMax)
+	}
+}
+
+func TestParseCPUMaxV2(t *testing.T) {
+	for _, c := range []struct {
+		data string
+		want int
+		ok   bool
+	}{
+		{"max 100000", 0, false},
+		{"100000 100000", 1, true},
+		{"250000 100000", 3, true},
+		{"150000 100000", 2, true},
+		{"50000 100000", 1, true},
+		{"", 0, false},
+		{"max", 0, false},
+		{"abc 100000", 0, false},
+		{"100000 0", 0, false},
+	} {
+		got, ok := parseCPUMaxV2(c.data)
+		if got != c.want || ok != c.ok {
+			t.Errorf("parseCPUMaxV2(%q) = %d,%v; want %d,%v", c.data, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestParseCPUCFSV1(t *testing.T) {
+	for _, c := range []struct {
+		quota, period string
+		want          int
+		ok            bool
+	}{
+		{"-1", "100000", 0, false},
+		{"200000", "100000", 2, true},
+		{"150000", "100000", 2, true},
+		{"50000", "100000", 1, true},
+		{"abc", "100000", 0, false},
+		{"100000", "0", 0, false},
+	} {
+		got, ok := parseCPUCFSV1(c.quota, c.period)
+		if got != c.want || ok != c.ok {
+			t.Errorf("parseCPUCFSV1(%q,%q) = %d,%v; want %d,%v", c.quota, c.period, got, ok, c.want, c.ok)
+		}
+	}
+}

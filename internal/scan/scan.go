@@ -138,6 +138,9 @@ type Scanner struct {
 }
 
 func New(st *store.Store, cfg config.Config, log *slog.Logger) *Scanner {
+	if cfg.ScanWorkers < 1 {
+		cfg.ScanWorkers = 1
+	}
 	exts := map[string]bool{}
 	for _, e := range strings.Fields(cfg.BookExtensions) {
 		exts[strings.ToLower(e)] = true

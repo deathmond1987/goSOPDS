@@ -15,6 +15,7 @@ type Def struct {
 	Type    string   `json:"type"`
 	Desc    string   `json:"desc"`
 	Restart bool     `json:"restart"`
+	Live    bool     `json:"live"`
 	Secret  bool     `json:"secret"`
 	Values  []string `json:"values,omitempty"`
 }
@@ -29,16 +30,14 @@ var Registry = []Def{
 	{Key: "GOSOPDS_TITLE_AS_FILENAME", Default: "true", Type: "bool", Desc: "Имя файла при скачивании из заголовка (транслит)"},
 	{Key: "GOSOPDS_ALPHABET_MENU", Default: "true", Type: "bool", Desc: "Алфавитное меню (скрипты) в OPDS"},
 	{Key: "GOSOPDS_AUTH", Default: "true", Type: "bool", Desc: "Аутентификация: Basic Auth для OPDS, bookshelf по сессии"},
-	{Key: "GOSOPDS_ROOT_LIB", Default: "/library", Type: "string", Desc: "Корень библиотеки", Restart: true},
 	{Key: "GOSOPDS_TEMP_DIR", Default: "", Type: "string", Desc: "Каталог временных файлов (пусто — системный)", Restart: true},
-	{Key: "GOSOPDS_BOOK_EXTENSIONS", Default: ".pdf .djvu .fb2 .epub", Type: "string", Desc: "Книжные расширения", Restart: true},
-	{Key: "GOSOPDS_INPX_ENABLE", Default: "true", Type: "bool", Desc: "Импорт INPX", Restart: true},
-	{Key: "GOSOPDS_INPX_SKIP_UNCHANGED", Default: "true", Type: "bool", Desc: "Пропускать неизменённые .inpx", Restart: true},
-	{Key: "GOSOPDS_INPX_TEST_ZIP", Default: "false", Type: "bool", Desc: "Тест архивов при импорте", Restart: true},
-	{Key: "GOSOPDS_INPX_TEST_FILES", Default: "false", Type: "bool", Desc: "Тест файлов при импорте", Restart: true},
+	{Key: "GOSOPDS_BOOK_EXTENSIONS", Default: ".pdf .djvu .fb2 .epub", Type: "string", Desc: "Книжные расширения", Live: true},
+	{Key: "GOSOPDS_INPX_ENABLE", Default: "true", Type: "bool", Desc: "Импорт INPX", Live: true},
+	{Key: "GOSOPDS_INPX_SKIP_UNCHANGED", Default: "true", Type: "bool", Desc: "Пропускать неизменённые .inpx", Live: true},
+	{Key: "GOSOPDS_INPX_TEST_ZIP", Default: "false", Type: "bool", Desc: "Тест архивов при импорте", Live: true},
+	{Key: "GOSOPDS_INPX_TEST_FILES", Default: "false", Type: "bool", Desc: "Тест файлов при импорте", Live: true},
 	{Key: "GOSOPDS_COVER_CACHE_MB", Default: "512", Type: "int", Desc: "Лимит файлового кэша обложек, МБ", Restart: true},
 	{Key: "GOSOPDS_COVER_EXTRACT_CONCURRENCY", Default: "3", Type: "int", Desc: "Параллельное извлечение обложек", Restart: true},
-	{Key: "GOSOPDS_SCAN_WORKERS", Default: "0", Type: "int", Desc: "Потоки скана (0 — число CPU)", Restart: true},
 	{Key: "GOSOPDS_COVER_THUMB_SIZE", Default: "300", Type: "int", Desc: "Сторона превью обложки, px", Restart: true},
 	{Key: "GOSOPDS_COVER_QUALITY", Default: "75", Type: "int", Desc: "Качество JPEG превью (1–100)", Restart: true},
 	{Key: "GOSOPDS_SCAN_SCHEDULED", Default: "false", Type: "bool", Desc: "Плановый cron-скан библиотеки (false — скан только на старте, по watch и после torrent-синка)", Restart: true},
@@ -47,8 +46,8 @@ var Registry = []Def{
 	{Key: "GOSOPDS_SCAN_SHED_DAY", Default: "10", Type: "string", Desc: "Cron-день месяца планового скана", Restart: true},
 	{Key: "GOSOPDS_SCAN_SHED_DOW", Default: "*", Type: "string", Desc: "Cron-день недели планового скана", Restart: true},
 	{Key: "GOSOPDS_SCAN_START_DIRECTLY", Default: "true", Type: "bool", Desc: "Разовый скан при старте serve", Restart: true},
-	{Key: "GOSOPDS_SCAN_WATCH", Default: "true", Type: "bool", Desc: "Фоновый мониторинг новых/изменённых .inpx", Restart: true},
-	{Key: "GOSOPDS_SCAN_WATCH_INTERVAL", Default: "60", Type: "int", Desc: "Интервал проверки новых .inpx, секунд (мин 5)", Restart: true},
+	{Key: "GOSOPDS_SCAN_WATCH", Default: "true", Type: "bool", Desc: "Фоновый мониторинг новых/изменённых .inpx", Live: true},
+	{Key: "GOSOPDS_SCAN_WATCH_INTERVAL", Default: "60", Type: "int", Desc: "Интервал проверки новых .inpx, секунд (мин 5)", Live: true},
 	{Key: "GOSOPDS_TELEBOT_ENABLE", Default: "true", Type: "bool", Desc: "Запускать Telegram-бота в процессе serve"},
 	{Key: "GOSOPDS_TELEBOT_API_TOKEN", Default: "", Type: "string", Secret: true, Desc: "Токен Telegram-бота (пусто — бот ждёт токен и не отвечает)"},
 	{Key: "GOSOPDS_TELEBOT_API_BASE", Default: "https://api.telegram.org", Type: "string", Desc: "База Telegram Bot API"},
@@ -61,7 +60,6 @@ var Registry = []Def{
 	{Key: "GOSOPDS_TORRENT_MAGNET", Default: torrent.DefaultMagnet, Type: "string", Desc: "Magnet-ссылка раздачи (по умолчанию — Flibusta на booktracker.org): при сохранении начинаются верификация и докачка недостающего"},
 	{Key: "GOSOPDS_TORRENT_TORRENT", Default: "", Type: "string", Desc: "Путь к .torrent-файлу внутри контейнера (альтернатива магниту)"},
 	{Key: "GOSOPDS_TORRENT_PRUNE", Default: "true", Type: "bool", Desc: "Удалять из библиотеки файлы, пропавшие из торрента"},
-	{Key: "GOSOPDS_TORRENT_SYNC_TIMEOUT", Default: "1800", Type: "int", Desc: "Таймаут одной синхронизации в секундах (0 — без таймаута)"},
 	{Key: "GOSOPDS_TORRENT_DIR", Default: "", Type: "string", Desc: "Каталог дельта-загрузки (пусто — <RootLib>/incomplete)"},
 	{Key: "GOSOPDS_BOOKTRACKER_ENABLE", Default: "true", Type: "bool", Desc: "Фоновое слежение за темой booktracker.org: при обновлении раздачи magnet меняется автоматически"},
 	{Key: "GOSOPDS_BOOKTRACKER_URL", Default: "https://booktracker.org/viewtopic.php?t=46979", Type: "string", Desc: "Ссылка на тему раздачи booktracker.org (можно указать только id темы)"},

@@ -21,7 +21,7 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-func serveEnv(t *testing.T) (string, string) {
+func serveEnvDirs(t *testing.T) (string, string, string) {
 	t.Helper()
 	data := t.TempDir()
 	lib := t.TempDir()
@@ -31,6 +31,13 @@ func serveEnv(t *testing.T) (string, string) {
 	t.Setenv("GOSOPDS_LISTEN_ADDR", addr)
 	t.Setenv("GOSOPDS_SCAN_START_DIRECTLY", "false")
 	t.Setenv("GOSOPDS_SCAN_WATCH", "false")
+	t.Setenv("GOSOPDS_TORRENT_MAGNET", "")
+	return addr, data, lib
+}
+
+func serveEnv(t *testing.T) (string, string) {
+	t.Helper()
+	addr, data, _ := serveEnvDirs(t)
 	return addr, data
 }
 

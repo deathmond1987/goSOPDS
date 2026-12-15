@@ -26,6 +26,20 @@ test('не-админ не видит «Админку» и получает о�
   expect(removed.ok()).toBe(true)
 })
 
+test('карточка «Состояние» в торренте скрывает технику и показывает скорость', async ({ page }) => {
+  await login(page)
+  await page.goto('/admin?tab=torrent')
+  const card = page.locator('.card').filter({ has: page.getByRole('heading', { name: 'Состояние', exact: true }) })
+  await expect(card).toBeVisible()
+  for (const label of ['Раздача', 'Info hash', 'Staging']) {
+    await expect(card.getByText(label, { exact: true })).toHaveCount(0)
+  }
+  await expect(card.locator('code')).toHaveCount(0)
+  await expect(card.getByText('Скорость', { exact: true })).toBeVisible()
+  await expect(card.getByText('Прогресс', { exact: true })).toBeVisible()
+  await expect(card.getByText('Пиров', { exact: true })).toBeVisible()
+})
+
 test('вкладки админки переключаются', async ({ page }) => {
   await login(page)
   await page.goto('/admin')
@@ -90,6 +104,32 @@ test('настройка сохраняется, применяется и сб�
   await expect(page.getByText('Сброшен default: GOSOPDS_TITLE')).toBeVisible()
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('UI E2E Title')
+})
+
+test('иконка сайта не настраивается из админки', async ({ page }) => {
+  await login(page)
+  await page.goto('/admin?tab=settings')
+  await expect(page.locator('table.grid').getByText('GOSOPDS_ICON')).toHaveCount(0)
+})
+
+test('cron-расписание планового скана скрыт при выключенном GOSOPDS_SCAN_SCHEDULED', async ({ page }) => {
+  await login(page)
+  await page.goto('/admin?tab=settings')
+  const sched = page.locator('table.grid tbody tr').filter({ hasText: 'GOSOPDS_SCAN_SCHEDULED' })
+  const shed = page.locator('table.grid tbody tr').filter({ hasText: 'GOSOPDS_SCAN_SHED_HOUR' })
+  await expect(sched).toBeVisible()
+  await expect(shed).toHaveCount(0)
+
+  await sched.locator('select').selectOption('true')
+  await expect(shed).toBeVisible()
+  await sched.getByRole('button', { name: 'Сохранить' }).click()
+  await expect(page.getByText('Сохранено: GOSOPDS_SCAN_SCHEDULED')).toBeVisible()
+
+  await page.reload()
+  await expect(shed).toBeVisible()
+
+  await sched.getByRole('button', { name: 'Сброс' }).click()
+  await expect(shed).toHaveCount(0)
 })
 
 test('числовую настройку можно сохранить из UI', async ({ page }) => {
@@ -328,4 +368,28 @@ test('настройки: таблица не вызывает горизонт�
   await page.locator('table.grid').waitFor()
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   expect(overflow).toBeLessThanOrEqual(0)
+})
+
+test('настройки импорта и наблюдения применяются на лету, без перезапуска', async ({ page }) => {
+  await login(page)
+  await page.goto('/admin?tab=settings')
+  await page.locator('table.grid').waitFor()
+  const keys = [
+    'GOSOPDS_BOOK_EXTENSIONS',
+    'GOSOPDS_INPX_ENABLE',
+    'GOSOPDS_INPX_SKIP_UNCHANGED',
+    'GOSOPDS_INPX_TEST_ZIP',
+    'GOSOPDS_INPX_TEST_FILES',
+    'GOSOPDS_SCAN_WATCH',
+    'GOSOPDS_SCAN_WATCH_INTERVAL',
+  ]
+  for (const key of keys) {
+    const row = page.locator('table.grid tbody tr').filter({ hasText: new RegExp('\\b' + key + '\\b') })
+    await expect(row).toHaveCount(1)
+    await expect(row.locator('.badge', { hasText: 'на лету' })).toBeVisible()
+    await expect(row.locator('.badge', { hasText: 'restart' })).toHaveCount(0)
+  }
+  await expect(page.locator('table.grid tbody tr').filter({ hasText: /\bGOSOPDS_ROOT_LIB\b/ })).toHaveCount(0)
+  const res = await page.request.put('/api/admin/settings', { data: { key: 'GOSOPDS_ROOT_LIB', value: '/x' } })
+  expect(res.status()).toBe(400)
 })

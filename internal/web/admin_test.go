@@ -93,6 +93,7 @@ type settingItem struct {
 	Type     string `json:"type"`
 	Desc     string `json:"desc"`
 	Restart  bool   `json:"restart"`
+	Live     bool   `json:"live"`
 	Secret   bool   `json:"secret"`
 	Modified bool   `json:"modified"`
 }
@@ -221,9 +222,9 @@ func TestAdminSettingsTelebotKeys(t *testing.T) {
 func TestAdminSettingsOverride(t *testing.T) {
 	st, srv := seedStore(t)
 	for _, kv := range [][2]string{
-		{"GOSOPDS_SCAN_WORKERS", "7"},
+		{"GOSOPDS_COVER_EXTRACT_CONCURRENCY", "6"},
 		{"GOSOPDS_COVER_THUMB_SIZE", "400"},
-		{"GOSOPDS_ROOT_LIB", "/x"},
+		{"GOSOPDS_TEMP_DIR", "/x"},
 		{"GOSOPDS_INPX_ENABLE", "false"},
 		{"GOSOPDS_COVER_QUALITY", "90"},
 	} {
@@ -231,9 +232,9 @@ func TestAdminSettingsOverride(t *testing.T) {
 			t.Fatalf("put %s: %d", kv[0], w.Code)
 		}
 	}
-	cfg := config.Config{ScanWorkers: 4, CoverThumbSize: 300, RootLib: "/library", InpxEnable: true, CoverQuality: 75}
+	cfg := config.Config{CoverExtractConc: 3, CoverThumbSize: 300, TempDir: "/base", InpxEnable: true, CoverQuality: 75}
 	ApplyConfigOverrides(&cfg, st)
-	if cfg.ScanWorkers != 7 || cfg.CoverThumbSize != 400 || cfg.RootLib != "/x" || cfg.InpxEnable || cfg.CoverQuality != 90 {
+	if cfg.CoverExtractConc != 6 || cfg.CoverThumbSize != 400 || cfg.TempDir != "/x" || cfg.InpxEnable || cfg.CoverQuality != 90 {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 }
@@ -566,8 +567,6 @@ func TestValidateSettingValueMinimums(t *testing.T) {
 		{"GOSOPDS_MAXITEMS", "60", true},
 		{"GOSOPDS_SPLITITEMS", "0", false},
 		{"GOSOPDS_SPLITITEMS", "300", true},
-		{"GOSOPDS_SCAN_WORKERS", "0", true},
-		{"GOSOPDS_SCAN_WORKERS", "4", true},
 	}
 	for _, c := range cases {
 		d := settings.Def{Key: c.key, Type: "int"}

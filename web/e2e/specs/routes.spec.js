@@ -25,6 +25,14 @@ test('публичные маршруты рендерятся без console-о
   expect(consoleErrors.filter((t) => !resourceError.test(t))).toEqual([])
 })
 
+test('favicon подключён и отдаётся', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/static/images/favicon.ico')
+  const resp = await page.request.get('/static/images/favicon.ico')
+  expect(resp.status()).toBe(200)
+  expect(resp.headers()['content-type']).toBe('image/x-icon')
+})
+
 test('меню ведёт на все разделы', async ({ page }) => {
   await page.goto('/')
   for (const [label, href] of [

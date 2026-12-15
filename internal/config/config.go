@@ -2,6 +2,7 @@ package config
 
 import (
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,14 @@ import (
 )
 
 const IncompleteDirName = "incomplete"
+
+const (
+	// scanWorkerReserve — ядра, которые остаются писателю bbolt, HTTP и сервисным
+	// горутинам: скан упирается в однопоточного писателя, гнать в него все ядра смысла нет.
+	scanWorkerReserve = 2
+	// scanWorkerMax — потолок воркеров скана.
+	scanWorkerMax = 5
+)
 
 type Config struct {
 	DataDir                   string
@@ -64,7 +73,7 @@ func (c Config) CacheDir() string {
 func Load() Config {
 	workers := envInt("GOSOPDS_SCAN_WORKERS", 0)
 	if workers <= 0 {
-		workers = runtime.NumCPU()
+		workers = autoScanWorkers()
 	}
 	conc := envInt("GOSOPDS_COVER_EXTRACT_CONCURRENCY", 3)
 	if conc <= 0 {
@@ -198,6 +207,76 @@ func envInt64(key string, def int64) int64 {
 	if err != nil {
 		slog.Warn("config: invalid integer env value, using default", "key", key, "value", v, "default", def)
 		return def
+	}
+	return n
+}
+
+// autoScanWorkers — число воркеров скана по умолчанию: ядра, доступные процессу,
+// с учётом квоты контейнера, минус резерв, потолок scanWorkerMax, пол 1.
+// 1–3 ядра дают 1 воркер, 4 — 2, 7 и выше — 5.
+func autoScanWorkers() int {
+	n := runtime.NumCPU()
+	if limit, ok := cgroupCPULimit(); ok && limit < n {
+		n = limit
+	}
+	n -= scanWorkerReserve
+	if n > scanWorkerMax {
+		n = scanWorkerMax
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+// cgroupCPULimit — квота CPU контейнера в целых ядрах и признак «лимит задан».
+// 0/false — лимита нет (cgroup v2 «max», cgroup v1 «-1») или файлы недоступны.
+func cgroupCPULimit() (int, bool) {
+	if data, err := os.ReadFile("/sys/fs/cgroup/cpu.max"); err == nil {
+		return parseCPUMaxV2(string(data))
+	}
+	quota, qerr := os.ReadFile("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
+	period, perr := os.ReadFile("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+	if qerr != nil || perr != nil {
+		return 0, false
+	}
+	return parseCPUCFSV1(strings.TrimSpace(string(quota)), strings.TrimSpace(string(period)))
+}
+
+// parseCPUMaxV2 — формат cgroup v2 «cpu.max»: "<quota|max> <period>".
+func parseCPUMaxV2(data string) (int, bool) {
+	fields := strings.Fields(data)
+	if len(fields) != 2 || fields[0] == "max" {
+		return 0, false
+	}
+	quota, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || quota <= 0 {
+		return 0, false
+	}
+	period, err := strconv.ParseFloat(fields[1], 64)
+	if err != nil || period <= 0 {
+		return 0, false
+	}
+	return ceilCPUs(quota / period), true
+}
+
+// parseCPUCFSV1 — формат cgroup v1: cpu.cfs_quota_us (−1 — без лимита) и cpu.cfs_period_us.
+func parseCPUCFSV1(quota, period string) (int, bool) {
+	q, err := strconv.Atoi(quota)
+	if err != nil || q <= 0 {
+		return 0, false
+	}
+	p, err := strconv.Atoi(period)
+	if err != nil || p <= 0 {
+		return 0, false
+	}
+	return ceilCPUs(float64(q) / float64(p)), true
+}
+
+func ceilCPUs(v float64) int {
+	n := int(math.Ceil(v))
+	if n < 1 {
+		n = 1
 	}
 	return n
 }

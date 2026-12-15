@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -177,62 +176,64 @@ func Run(ctx context.Context, args []string) error {
 	cv := covers.NewCache(st, cfg)
 
 	trEngine := torrent.NewEngine(st, cfg, log)
-	trEngine.RestampActiveState()
 
 	bg.start(func() { search.BackfillTitles(bg.ctx, st, log) })
-	var scanRunning atomic.Bool
-	runScan := func(source string) {
-		if trEngine.ScanDeferred(source) {
-			log.Info("scan deferred: torrent sync active", "source", source)
-			return
-		}
-		if !scanRunning.CompareAndSwap(false, true) {
-			log.Warn("scan skipped: already running", "source", source)
-			return
-		}
-		defer scanRunning.Store(false)
-		log.Info("scan started", "source", source)
-		s := scan.New(st, cfg, log)
-		stats, err := s.Scan(bg.ctx)
-		if err != nil {
-			log.Error("scan failed", "source", source, "error", err)
-			return
-		}
-		log.Info("scan finished", "source", source,
-			"added", stats.BooksAdded.Load(),
-			"unchanged", stats.BooksUnchanged.Load(),
-			"deleted", stats.BooksDeleted.Load(),
-			"bad_files", stats.BadFiles.Load(),
-			"files_done", stats.FilesDone.Load(), "files_total", stats.FilesTotal.Load(),
-			"elapsed", stats.Elapsed.String())
+	liveCfg := func() config.Config {
+		c := cfg
+		web.ApplyLiveOverrides(&c, st)
+		return c
 	}
+	scans := newScanQueue()
+	runScan := func(source string) { scans.request(source, log) }
+	bg.start(func() {
+		scans.run(bg.ctx, func(source string) {
+			log.Info("scan started", "source", source)
+			s := scan.New(st, liveCfg(), log)
+			stats, err := s.Scan(bg.ctx)
+			if err != nil {
+				log.Error("scan failed", "source", source, "error", err)
+				return
+			}
+			log.Info("scan finished", "source", source,
+				"added", stats.BooksAdded.Load(),
+				"unchanged", stats.BooksUnchanged.Load(),
+				"deleted", stats.BooksDeleted.Load(),
+				"bad_files", stats.BadFiles.Load(),
+				"files_done", stats.FilesDone.Load(), "files_total", stats.FilesTotal.Load(),
+				"elapsed", stats.Elapsed.String())
+		}, log)
+	})
 	if cfg.ScanStartDirectly {
 		bg.start(func() { runScan("start_directly") })
 	}
 	if cfg.ScanWatch {
-		interval := cfg.ScanWatchInterval
-		if interval <= 0 {
-			interval = 60 * time.Second
-		}
-		bg.start(func() {
-			tick := time.NewTicker(interval)
-			defer tick.Stop()
-			for {
-				select {
-				case <-bg.ctx.Done():
-					return
-				case <-tick.C:
-					if scanRunning.Load() {
-						continue
-					}
-					if pending := scan.FindPendingInpx(st, cfg); len(pending) > 0 {
-						log.Info("watch: pending inpx detected", "count", len(pending))
-						runScan("watch_inpx")
-					}
+		log.Info("watch: started", "interval", cfg.ScanWatchInterval.String())
+	} else {
+		log.Info("watch: off at start, GOSOPDS_SCAN_WATCH is re-read from settings on every tick")
+	}
+	bg.start(func() {
+		for {
+			wait := liveCfg().ScanWatchInterval
+			if wait <= 0 {
+				wait = 60 * time.Second
+			}
+			timer := time.NewTimer(wait)
+			select {
+			case <-bg.ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				live := liveCfg()
+				if !live.ScanWatch || scans.running() {
+					continue
+				}
+				if pending := scan.FindPendingInpx(st, live); len(pending) > 0 {
+					log.Info("watch: pending inpx detected", "count", len(pending))
+					runScan("watch_inpx")
 				}
 			}
-		})
-	}
+		}
+	})
 	spec := scanCronSpec(cfg)
 	c := newScheduler(cfg, func() {
 		n, err := auth.PurgeSessions(st)
@@ -279,7 +280,6 @@ func Run(ctx context.Context, args []string) error {
 	btWatcher := booktracker.NewWatcher(st, log)
 	btResync := newResyncTrigger(bg.start, func() error { return trEngine.Resync(bg.ctx) }, log)
 	attachBooktracker(btWatcher, st, cfg, bg, log, btResync.request)
-	bg.start(func() { btWatcher.Run(bg.ctx) })
 	bg.start(func() { btWatcher.Run(bg.ctx) })
 	webSrv.SetBooktrackerWatcher(btWatcher)
 	webSrv.Register(mux)

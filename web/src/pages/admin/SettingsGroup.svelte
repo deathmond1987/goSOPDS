@@ -59,6 +59,8 @@
           {it.key}
           {#if it.restart}
             <span class="badge" title="Применяется после перезапуска">restart</span>
+          {:else if it.live}
+            <span class="badge" title="Применяется сразу, без перезапуска">на лету</span>
           {/if}
           <div class="muted small">{it.desc}</div>
         </td>

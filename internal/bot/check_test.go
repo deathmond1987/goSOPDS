@@ -34,11 +34,11 @@ func TestCheckConnectionNoTokenProbesBase(t *testing.T) {
 	if !res.OK {
 		t.Fatalf("ok = false, error = %q, want probe success on any HTTP response", res.Error)
 	}
-	if res.Username != "" {
-		t.Errorf("username = %q, want empty without token", res.Username)
-	}
 	if res.Message == "" {
 		t.Error("message is empty, want probe explanation")
+	}
+	if strings.Contains(res.Message, "Токен") {
+		t.Errorf("message = %q, want no token mention", res.Message)
 	}
 }
 
@@ -54,6 +54,9 @@ func TestCheckConnectionNoTokenProxyFailure(t *testing.T) {
 	}
 	if res.Error == "" {
 		t.Error("error is empty, want failure text")
+	}
+	if res.Message != "Прокси не работает" {
+		t.Errorf("message = %q, want proxy verdict", res.Message)
 	}
 }
 
@@ -74,8 +77,8 @@ func TestCheckConnectionNoTokenProxyMessage(t *testing.T) {
 	if !res.OK {
 		t.Fatalf("ok = false, error = %q, want success through http proxy", res.Error)
 	}
-	if !strings.Contains(res.Message, "через прокси") {
-		t.Errorf("message = %q, want proxy mention", res.Message)
+	if res.Message != "Прокси работает" {
+		t.Errorf("message = %q, want %q", res.Message, "Прокси работает")
 	}
 	select {
 	case <-hits:
@@ -98,7 +101,29 @@ func TestCheckConnectionWithToken(t *testing.T) {
 	setSetting(t, st, "GOSOPDS_TELEBOT_API_BASE", srv.URL)
 	setSetting(t, st, "GOSOPDS_TELEBOT_API_TOKEN", "tok")
 	res := CheckConnection(context.Background(), st, config.Config{})
-	if !res.OK || res.Username != "testbot" {
-		t.Fatalf("res = %+v, want ok with username testbot", res)
+	if !res.OK {
+		t.Fatalf("res = %+v, want ok", res)
+	}
+	if res.Message != "Соединение с Telegram работает (прокси не задан)" {
+		t.Errorf("message = %q", res.Message)
+	}
+}
+
+func TestCheckConnectionHidesTokenInError(t *testing.T) {
+	st := openCheckStore(t)
+	setSetting(t, st, "GOSOPDS_TELEBOT_API_BASE", "http://127.0.0.1:1")
+	setSetting(t, st, "GOSOPDS_TELEBOT_API_TOKEN", "s3cr3t-token")
+	res := CheckConnection(context.Background(), st, config.Config{})
+	if res.OK {
+		t.Fatal("ok = true, want failure on dead endpoint")
+	}
+	if strings.Contains(res.Error, "s3cr3t-token") {
+		t.Errorf("error leaks the token: %q", res.Error)
+	}
+	if !strings.Contains(res.Error, "***") {
+		t.Errorf("error = %q, want a redacted token", res.Error)
+	}
+	if res.Message != "Соединение с Telegram не работает" {
+		t.Errorf("message = %q", res.Message)
 	}
 }

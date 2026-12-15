@@ -188,6 +188,18 @@
     }
   }
 
+  function fmtSpeed(n) {
+    if (!n || n <= 0) return '—'
+    const units = ['Б/с', 'КБ/с', 'МБ/с', 'ГБ/с']
+    let i = 0
+    let x = n
+    while (x >= 1024 && i < units.length - 1) {
+      x /= 1024
+      i++
+    }
+    return `${i === 0 ? x.toFixed(0) : x.toFixed(1)} ${units[i]}`
+  }
+
   function humanSize(n) {
     if (n == null) return '—'
     const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ', 'ПБ']
@@ -228,14 +240,6 @@
           <td>{activityLabels[status.state.status] || status.state.status || '—'}</td>
         </tr>
         <tr>
-          <td>Раздача</td>
-          <td>{status.state.name || '—'}</td>
-        </tr>
-        <tr>
-          <td>Info hash</td>
-          <td><code>{status.state.infohash || '—'}</code></td>
-        </tr>
-        <tr>
           <td>Прогресс</td>
           <td>
             {progressLabel ? progressLabel + ' ' : ''}{fmtBytes(status.state.downloaded)} / {fmtBytes(status.state.total)} ({pct}%)
@@ -250,16 +254,16 @@
           <td>Последняя синхронизация</td>
           <td>{status.state.last_sync || '—'}</td>
         </tr>
+        <tr>
+          <td>Скорость</td>
+          <td>{fmtSpeed(status.state.speed)}</td>
+        </tr>
         {#if status.state.error}
           <tr>
             <td>Ошибка</td>
             <td class="err">{status.state.error}</td>
           </tr>
         {/if}
-        <tr>
-          <td>Staging</td>
-          <td><code>{status.staging_dir}</code></td>
-        </tr>
       </tbody>
     </table>
     <p>
@@ -366,16 +370,6 @@
               <td class="err">{btStatus.last_error}</td>
             </tr>
           {/if}
-          <tr>
-            <td>Текущий info hash</td>
-            <td><code>{btStatus.current_hash || '—'}</code></td>
-          </tr>
-          <tr>
-            <td>Обнаружено / применено</td>
-            <td>
-              <code>{btStatus.detected_hash || '—'}</code> / <code>{btStatus.applied_hash || '—'}</code>
-            </td>
-          </tr>
           <tr>
             <td>Последнее применение</td>
             <td>{btStatus.applied_at || '—'}</td>

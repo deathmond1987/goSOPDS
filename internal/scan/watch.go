@@ -21,7 +21,8 @@ type PendingInpx struct {
 
 func FindPendingInpx(st *store.Store, cfg config.Config) []PendingInpx {
 	var out []PendingInpx
-	if cfg.RootLib == "" {
+	// При выключенном импорте INPX такие файлы вообще игнорируются — ждать их незачем.
+	if cfg.RootLib == "" || !cfg.InpxEnable {
 		return out
 	}
 	visited := make(map[dirKey]bool)

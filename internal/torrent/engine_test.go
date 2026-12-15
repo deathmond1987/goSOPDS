@@ -155,81 +155,6 @@ func TestStagingDirDefaultAndOverride(t *testing.T) {
 	}
 }
 
-func writeStateRaw(t *testing.T, st *store.Store, doc stateDoc) {
-	t.Helper()
-	raw, _ := json.Marshal(doc)
-	err := st.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte(bucketName)).Put([]byte("state"), raw)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestEngineScanDeferred(t *testing.T) {
-	eng, st, _, _, _ := newTestEngine(t)
-	if eng.ScanDeferred("cron") {
-		t.Fatal("empty state should not defer")
-	}
-	for _, status := range []string{StatusIdle, StatusDone, StatusStopped, StatusError} {
-		writeStateRaw(t, st, stateDoc{Status: status, UpdatedAt: time.Now().Unix()})
-		if eng.ScanDeferred("cron") {
-			t.Fatalf("status %q should not defer", status)
-		}
-	}
-	for _, status := range []string{StatusVerifying, StatusFetching, StatusPlacing} {
-		writeStateRaw(t, st, stateDoc{Status: status, UpdatedAt: time.Now().Unix()})
-		if !eng.ScanDeferred("cron") {
-			t.Fatalf("fresh %q should defer", status)
-		}
-		if eng.ScanDeferred("torrent_sync") {
-			t.Fatal("torrent_sync should never defer")
-		}
-		writeStateRaw(t, st, stateDoc{Status: status, UpdatedAt: time.Now().Add(-2 * scanDeferWindow).Unix()})
-		if eng.ScanDeferred("cron") {
-			t.Fatalf("stale %q should not defer", status)
-		}
-		writeStateRaw(t, st, stateDoc{Status: status})
-		if eng.ScanDeferred("cron") {
-			t.Fatalf("%q without UpdatedAt should not defer", status)
-		}
-	}
-	eng.saveState(stateDoc{Status: StatusFetching})
-	if eng.loadState().UpdatedAt == 0 {
-		t.Fatal("saveState should stamp UpdatedAt")
-	}
-	eng.mu.Lock()
-	eng.cancelFn = func() {}
-	eng.mu.Unlock()
-	writeStateRaw(t, st, stateDoc{Status: StatusDone, UpdatedAt: time.Now().Unix()})
-	if !eng.ScanDeferred("cron") {
-		t.Fatal("running sync should defer even with done state")
-	}
-}
-
-func TestEngineRestampActiveState(t *testing.T) {
-	eng, st, _, _, _ := newTestEngine(t)
-	hash := strings.Repeat("b", 40)
-	stale := time.Now().Add(-2 * scanDeferWindow).Unix()
-	writeStateRaw(t, st, stateDoc{Status: StatusFetching, InfoHash: hash, UpdatedAt: stale})
-	eng.RestampActiveState()
-	if got := eng.loadState(); got.UpdatedAt != stale {
-		t.Fatal("should not restamp without torrent settings")
-	}
-	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
-	eng.RestampActiveState()
-	got := eng.loadState()
-	if got.Status != StatusFetching || got.InfoHash != hash {
-		t.Fatalf("state changed: %+v", got)
-	}
-	if got.UpdatedAt <= stale {
-		t.Fatalf("UpdatedAt = %d, want > %d", got.UpdatedAt, stale)
-	}
-	if !eng.ScanDeferred("cron") {
-		t.Fatal("restamped active state should defer scans")
-	}
-}
-
 func TestEngineStripsTopDir(t *testing.T) {
 	eng, st, rootLib, _, stub := newTestEngine(t)
 	hash := strings.Repeat("7", 40)
@@ -384,6 +309,53 @@ func TestEngineFetchErrorSetsStatusError(t *testing.T) {
 	}
 }
 
+type progressThenFailFetcher struct{}
+
+func (progressThenFailFetcher) Fetch(_ context.Context, req FetchRequest) (*TorrentInfo, error) {
+	req.Progress(1234, 5678, 7)
+	return nil, errors.New("boom")
+}
+
+type silentFailFetcher struct{}
+
+func (silentFailFetcher) Fetch(_ context.Context, _ FetchRequest) (*TorrentInfo, error) {
+	return nil, errors.New("boom")
+}
+
+func TestEngineFetchErrorKeepsProgress(t *testing.T) {
+	eng, st, _, _, _ := newTestEngine(t)
+	hash := strings.Repeat("9", 40)
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+	eng.SetFetcher(progressThenFailFetcher{})
+	if err := eng.SyncNow(context.Background()); err == nil {
+		t.Fatal("expected error")
+	}
+	state := eng.loadState()
+	if state.Status != StatusError {
+		t.Fatalf("status = %q, want %q", state.Status, StatusError)
+	}
+	if state.Downloaded != 1234 || state.Total != 5678 || state.Peers != 7 {
+		t.Fatalf("progress lost on error: %+v", state)
+	}
+}
+
+func TestEngineFetchErrorDoesNotBorrowOtherTorrentProgress(t *testing.T) {
+	eng, st, _, _, _ := newTestEngine(t)
+	oldHash := strings.Repeat("1", 40)
+	newHash := strings.Repeat("2", 40)
+	eng.saveState(stateDoc{Status: StatusFetching, InfoHash: oldHash, Name: "Old",
+		Downloaded: 999, Total: 1000, Peers: 3})
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(newHash))
+	eng.SetFetcher(silentFailFetcher{})
+	if err := eng.SyncNow(context.Background()); err == nil {
+		t.Fatal("expected error")
+	}
+	state := eng.loadState()
+	if state.Downloaded != 0 || state.Total != 0 || state.Peers != 0 {
+		t.Fatalf("borrowed progress from another torrent: %+v", state)
+	}
+}
+
 func TestEngineFetchCanceledSetsStopped(t *testing.T) {
 	eng, st, _, _, stub := newTestEngine(t)
 	hash := strings.Repeat("5", 40)
@@ -530,5 +502,54 @@ func TestEngineResyncGivesUpWhenContextDone(t *testing.T) {
 	close(blocker.release)
 	if err := <-syncDone; err != nil {
 		t.Fatalf("SyncNow: %v", err)
+	}
+}
+
+type stepFetcher struct {
+	steps   []int64
+	delay   time.Duration
+	meta    *TorrentInfo
+	observe func()
+}
+
+func (f stepFetcher) Fetch(ctx context.Context, req FetchRequest) (*TorrentInfo, error) {
+	for _, d := range f.steps {
+		if req.Progress != nil {
+			req.Progress(d, f.meta.TotalSize, 4)
+		}
+		if f.observe != nil {
+			f.observe()
+		}
+		time.Sleep(f.delay)
+	}
+	return f.meta, nil
+}
+
+func TestEngineStatusReportsDownloadSpeed(t *testing.T) {
+	eng, st, _, _, _ := newTestEngine(t)
+	hash := strings.Repeat("d", 40)
+	meta := &TorrentInfo{
+		InfoHash: hash, Name: "Pack", PieceLength: 8,
+		Files:     []TorrentFile{{Path: "sub/book.fb2", Size: 5}},
+		TotalSize: 1000,
+	}
+	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
+
+	var seen []float64
+	eng.SetFetcher(stepFetcher{
+		steps: []int64{0, 100, 200}, delay: 60 * time.Millisecond, meta: meta,
+		observe: func() { seen = append(seen, eng.Status().State.Speed) },
+	})
+	if err := eng.SyncNow(context.Background()); err != nil {
+		t.Fatalf("SyncNow: %v", err)
+	}
+	if len(seen) < 2 {
+		t.Fatalf("observed %d samples, want >= 2", len(seen))
+	}
+	if seen[len(seen)-1] <= 0 {
+		t.Fatalf("speed during download = %v, want > 0", seen[len(seen)-1])
+	}
+	if got := eng.Status().State.Speed; got != 0 {
+		t.Fatalf("speed after sync = %v, want 0", got)
 	}
 }

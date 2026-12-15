@@ -9,28 +9,6 @@ import (
 	"time"
 )
 
-func TestLoadTorrentSettingsSyncTimeout(t *testing.T) {
-	eng, st, _, _, _ := newTestEngine(t)
-	if got := loadTorrentSettings(st).syncTimeout; got != defaultSyncTimeout {
-		t.Fatalf("default = %s, want %s", got, defaultSyncTimeout)
-	}
-	cases := []struct{ in, want string }{
-		{"60", "1m0s"},
-		{"0", "0s"},
-		{" 300 ", "5m0s"},
-		{"abc", defaultSyncTimeout.String()},
-		{"-5", defaultSyncTimeout.String()},
-		{"", defaultSyncTimeout.String()},
-	}
-	for _, c := range cases {
-		setSetting(t, st, "GOSOPDS_TORRENT_SYNC_TIMEOUT", c.in)
-		if got := loadTorrentSettings(st).syncTimeout.String(); got != c.want {
-			t.Fatalf("GOSOPDS_TORRENT_SYNC_TIMEOUT=%q -> %s, want %s", c.in, got, c.want)
-		}
-	}
-	_ = eng
-}
-
 func TestBackoffGrowsAndCaps(t *testing.T) {
 	eng, _, _, _, _ := newTestEngine(t)
 	want := []time.Duration{
@@ -95,24 +73,17 @@ func (f *ctxAwareFetcher) Fetch(ctx context.Context, _ FetchRequest) (*TorrentIn
 	return nil, ctx.Err()
 }
 
-func TestRunSyncAppliesTimeout(t *testing.T) {
+func TestRunSyncHonorsCallerDeadline(t *testing.T) {
 	eng, st, _, _, _ := newTestEngine(t)
 	hash := strings.Repeat("e", 40)
 	setSetting(t, st, "GOSOPDS_TORRENT_MAGNET", magnetFor(hash))
-	setSetting(t, st, "GOSOPDS_TORRENT_SYNC_TIMEOUT", "1")
 	eng.SetFetcher(&ctxAwareFetcher{entered: make(chan struct{})})
 
-	start := time.Now()
-	err := eng.SyncNow(context.Background())
-	elapsed := time.Since(start)
-	if err == nil {
-		t.Fatal("SyncNow must fail when the sync timeout hits")
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	err := eng.SyncNow(ctx)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
-	}
-	if elapsed < 900*time.Millisecond || elapsed > 6*time.Second {
-		t.Fatalf("SyncNow took %s, want the 1s timeout", elapsed)
 	}
 	if got := eng.loadState().Status; got != StatusError {
 		t.Fatalf("status = %q, want %q", got, StatusError)
@@ -121,16 +92,7 @@ func TestRunSyncAppliesTimeout(t *testing.T) {
 	running := eng.cancelFn != nil
 	eng.mu.Unlock()
 	if running {
-		t.Fatal("cancelFn must be released after a timed-out sync")
-	}
-
-	setSetting(t, st, "GOSOPDS_TORRENT_SYNC_TIMEOUT", "0")
-	eng.SetFetcher(&ctxAwareFetcher{entered: make(chan struct{})})
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	err = eng.SyncNow(ctx)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err with timeout=0 = %v, want the caller deadline to apply", err)
+		t.Fatal("cancelFn must be released after a failed sync")
 	}
 }
 

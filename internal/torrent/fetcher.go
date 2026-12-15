@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anacrolix/torrent"
@@ -16,16 +17,164 @@ import (
 
 type anacrolixFetcher struct {
 	log *slog.Logger
+
+	mu    sync.Mutex
+	sess  *clientSession
+	drop  bool
+	inUse bool
 }
 
-func NewAnacrolixFetcher(log *slog.Logger) Fetcher {
+func NewAnacrolixFetcher(log *slog.Logger) *anacrolixFetcher {
 	if log == nil {
 		log = slog.Default()
 	}
-	return anacrolixFetcher{log: log}
+	return &anacrolixFetcher{log: log}
 }
 
-func (f anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*TorrentInfo, error) {
+// clientSession держит один torrent-клиент между циклами синхронизации. Таблица
+// маршрутизации DHT, установленные соединения и уже полученные метаданные магнита
+// живут в этом клиенте: если убивать его на каждом цикле, поиск пиров начинается
+// заново и магнит снова несколько минут не может отдать метаданные.
+//
+// В кэш попадает только сессия, в которой ничего не было разложено по библиотеке.
+// Разложенные файлы освобождают свои куски из staging, а клиент продолжает считать
+// их загруженными — при повторном использовании такая сессия могла бы навечно
+// ждать кусок, которого уже нет ни в кэше, ни в библиотеке.
+type clientSession struct {
+	key    string
+	ctx    context.Context
+	stop   context.CancelFunc
+	client *torrent.Client
+	tr     *torrent.Torrent
+	store  *libStorage
+
+	openedMu sync.Mutex
+	opened   bool
+}
+
+// openStorage открывает хранилище ровно один раз на сессию: повторный
+// OpenStorage библиотека отклоняет как «storage already opened», а на
+// переиспользованной сессии он уже открыт.
+func (s *clientSession) openStorage(ctx context.Context) error {
+	s.openedMu.Lock()
+	defer s.openedMu.Unlock()
+	if s.opened {
+		return nil
+	}
+	if err := s.tr.OpenStorage(ctx, nil); err != nil {
+		return err
+	}
+	s.opened = true
+	return nil
+}
+
+func (s *clientSession) close() {
+	if s == nil {
+		return
+	}
+	s.stop()
+	s.client.Close()
+}
+
+// Close освобождает клиент из кэша. Когда синхронизация уже идёт, помечается
+// только флаг — закрытие выполнит сам Fetch на выходе, чтобы не закрыть клиент
+// под идущей закачкой.
+func (f *anacrolixFetcher) Close() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.inUse {
+		f.drop = true
+		return
+	}
+	s := f.sess
+	f.sess = nil
+	s.close()
+}
+
+// claim забирает клиент из кэша, если он тот же (тот же раздачи и те же пути);
+// чужой закрывается здесь же, иначе создаётся новый.
+func (f *anacrolixFetcher) claim(key string, spec *torrent.TorrentSpec, req FetchRequest) (*clientSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sess != nil && f.sess.key == key {
+		s := f.sess
+		f.sess = nil
+		f.inUse = true
+		return s, nil
+	}
+	old := f.sess
+	f.sess = nil
+	old.close()
+	sess, err := f.open(key, spec, req)
+	if err != nil {
+		return nil, err
+	}
+	f.inUse = true
+	return sess, nil
+}
+
+// release возвращает сессию в кэш (или закрывает её, если переиспользовать нельзя).
+func (f *anacrolixFetcher) release(s *clientSession, reusable bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inUse = false
+	if f.drop || !reusable {
+		f.drop = false
+		s.close()
+		return
+	}
+	if f.sess == nil {
+		f.sess = s
+	}
+}
+
+func (f *anacrolixFetcher) open(key string, spec *torrent.TorrentSpec, req FetchRequest) (*clientSession, error) {
+	sctx, cancel := context.WithCancel(context.Background())
+	store := newLibStorage(req.StagingDir, req.LibraryRoot, f.log)
+	spec.Storage = store
+	spec.DeferStorageOpen = true
+	spec.DisableInitialPieceCheck = true
+	cfg := torrent.NewDefaultClientConfig()
+	cfg.DataDir = req.StagingDir
+	cfg.NoUpload = true
+	cfg.NoDHT = false
+	cfg.Seed = false
+	// Прокси намеренно покрывает только DHT/uTP (ListenPacket), а TCP до пиров идёт напрямую:
+	// DHT-трекеры блокируются, доступ до пользователей — нет, поэтому swarm через прокси не
+	// гоняется и нагрузка на прокси снимается. GOSOPDS_PROXY при этом глобальная: booktracker
+	// использует её целиком, торренты — только в заблокированной части.
+	if p := strings.TrimSpace(req.Proxy); p != "" {
+		proxyAddr, auth, remoteDNS, err := parseSocks5ProxyURL(p)
+		if err != nil {
+			f.log.Warn("torrent: proxy ignored for dht and utp, connecting directly", "error", err)
+		} else {
+			f.log.Info("torrent: socks5 proxy for dht and utp", "proxy", proxyAddr, "remote_dns", remoteDNS)
+			cfg.ListenPacket = func(network, addr string) (net.PacketConn, error) {
+				return newSocksUDPConn(sctx, proxyAddr, auth, remoteDNS)
+			}
+		}
+	}
+	client, err := torrent.NewClient(cfg)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("torrent client: %w", err)
+	}
+	tr, _, err := client.AddTorrentSpec(spec)
+	if err != nil {
+		client.Close()
+		cancel()
+		return nil, fmt.Errorf("add torrent: %w", err)
+	}
+	return &clientSession{key: key, ctx: sctx, stop: cancel, client: client, tr: tr, store: store}, nil
+}
+
+// sessionKey идентифицирует раздачу вместе с путями: смена магнита, каталога
+// дельта-загрузки или корня библиотеки означает, что клиент надо пересоздать.
+func sessionKey(spec *torrent.TorrentSpec, req FetchRequest) string {
+	return spec.InfoHash.HexString() + "|" + req.StagingDir + "|" + req.LibraryRoot
+}
+
+func (f *anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*TorrentInfo, error) {
 	var spec *torrent.TorrentSpec
 	if req.TorrentPath != "" {
 		mi, err := metainfo.LoadFromFile(req.TorrentPath)
@@ -45,39 +194,15 @@ func (f anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torrent
 	} else {
 		return nil, fmt.Errorf("no magnet or torrent path")
 	}
-	st := newLibStorage(req.StagingDir, req.LibraryRoot, f.log)
-	spec.Storage = st
-	spec.DeferStorageOpen = true
-	spec.DisableInitialPieceCheck = true
-	cfg := torrent.NewDefaultClientConfig()
-	cfg.DataDir = req.StagingDir
-	cfg.NoUpload = true
-	cfg.NoDHT = false
-	cfg.Seed = false
-	// Прокси намеренно покрывает только DHT/uTP (ListenPacket), а TCP до пиров идёт напрямую:
-	// DHT-трекеры блокируются, доступ до пользователей — нет, поэтому swarm через прокси не
-	// гоняется и нагрузка на прокси снимается. GOSOPDS_PROXY при этом глобальная: booktracker
-	// использует её целиком, торренты — только в заблокированной части.
-	if p := strings.TrimSpace(req.Proxy); p != "" {
-		proxyAddr, auth, remoteDNS, err := parseSocks5ProxyURL(p)
-		if err != nil {
-			f.log.Warn("torrent: proxy ignored for dht and utp, connecting directly", "error", err)
-		} else {
-			f.log.Info("torrent: socks5 proxy for dht and utp", "proxy", proxyAddr, "remote_dns", remoteDNS)
-			cfg.ListenPacket = func(network, addr string) (net.PacketConn, error) {
-				return newSocksUDPConn(ctx, proxyAddr, auth, remoteDNS)
-			}
-		}
-	}
-	client, err := torrent.NewClient(cfg)
+	key := sessionKey(spec, req)
+	sess, err := f.claim(key, spec, req)
 	if err != nil {
-		return nil, fmt.Errorf("torrent client: %w", err)
+		return nil, err
 	}
-	defer client.Close()
-	t, _, err := client.AddTorrentSpec(spec)
-	if err != nil {
-		return nil, fmt.Errorf("add torrent: %w", err)
-	}
+	placed := false
+	defer func() { f.release(sess, !placed) }()
+	st := sess.store
+	t := sess.tr
 	select {
 	case <-t.GotInfo():
 	case <-ctx.Done():
@@ -118,7 +243,7 @@ func (f anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torrent
 	f.log.Info("torrent: delta download", "infohash", meta.InfoHash,
 		"changed_files", len(vr.Changed), "missing_bytes", vr.MissingBytes)
 	st.SetHave(vr.Have)
-	if err := t.OpenStorage(ctx, nil); err != nil {
+	if err := sess.openStorage(ctx); err != nil {
 		return nil, fmt.Errorf("torrent: open storage: %w", err)
 	}
 	tfs := t.Files()
@@ -177,6 +302,7 @@ func (f anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torrent
 			f.log.Info("torrent: placed file", "path", layouts[oi].Rel,
 				"progress", fmt.Sprintf("%d/%d", done+1, len(order)))
 			done++
+			placed = true
 			markNeeded(order[done:])
 			st.FreeUnneeded(needed)
 			if done < len(order) {
@@ -191,12 +317,21 @@ func (f anacrolixFetcher) Fetch(ctx context.Context, req FetchRequest) (*Torrent
 		}
 		select {
 		case <-ctx.Done():
+			quiesce(tfs)
 			return nil, ctx.Err()
 		case <-ticker.C:
 		}
 	}
 	meta.Placed = true
 	return meta, nil
+}
+
+// quiesce снимает приоритеты со всех файлов, чтобы отменённая закачка не
+// продолжала тянуть данные в фоне до следующего цикла.
+func quiesce(tfs []*torrent.File) {
+	for _, fl := range tfs {
+		fl.SetPriority(torrent.PiecePriorityNone)
+	}
 }
 
 func changedOrder(layouts []fileLayout, changed []string) []int {

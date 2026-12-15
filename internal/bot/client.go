@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -171,10 +172,28 @@ func (c *apiClient) endpoint(method string) string {
 	return fmt.Sprintf("%s/bot%s/%s", c.base, c.token, method)
 }
 
+// redactErr прячет токен бота из текста ошибки: *url.Error содержит полный URL запроса,
+// а в нём — токен из пути /bot<token>/<method>. Обёртка сохраняет Unwrap,
+// поэтому errors.Is(err, context.DeadlineExceeded) продолжает работать.
+func (c *apiClient) redactErr(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	return &url.Error{Op: ue.Op, URL: redactToken(ue.URL, c.token), Err: ue.Err}
+}
+
+func redactToken(s, token string) string {
+	if token == "" || !strings.Contains(s, token) {
+		return s
+	}
+	return strings.ReplaceAll(s, token, "***")
+}
+
 func (c *apiClient) do(req *http.Request, out any) error {
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return c.redactErr(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
