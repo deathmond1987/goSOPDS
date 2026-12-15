@@ -131,7 +131,7 @@ func Load() Config {
 		InpxSkip:                  envBool("GOSOPDS_INPX_SKIP_UNCHANGED", true),
 		InpxTestZip:               envBool("GOSOPDS_INPX_TEST_ZIP", false),
 		InpxTestFiles:             envBool("GOSOPDS_INPX_TEST_FILES", false),
-		ZipScan:                   envBool("GOSOPDS_ZIPSCAN", true),
+		ZipScan:                   envBool("GOSOPDS_ZIPSCAN", false),
 		CoverCacheMB:              cacheMB,
 		CoverExtractConc:          conc,
 		CoverThumbSize:            thumb,

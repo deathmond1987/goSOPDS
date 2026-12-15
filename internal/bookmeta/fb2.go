@@ -65,6 +65,10 @@ loop:
 				}
 				break
 			}
+			// If we've already seen the start element, continue parsing even on errors
+			if seenStart {
+				break
+			}
 			return nil, err
 		}
 		switch t := tok.(type) {
@@ -152,9 +156,6 @@ loop:
 			}
 		case xml.CharData:
 			if !inDesc {
-				if len(stack) == 0 && strings.TrimSpace(string(t)) != "" {
-					return nil, errors.New("unexpected text outside root")
-				}
 				continue
 			}
 			if capTitle {

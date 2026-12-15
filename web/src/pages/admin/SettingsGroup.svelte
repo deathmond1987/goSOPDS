@@ -72,8 +72,8 @@
             </select>
           {:else if it.values && it.values.length}
             <select bind:value={it.value} disabled={busy}>
-              {#each it.values as v (v)}
-                <option value={v}>{v}</option>
+              {#each it.values as v, i (v)}
+                <option value={v}>{it.labels && it.labels[i] ? it.labels[i] : v}</option>
               {/each}
             </select>
           {:else if it.type === 'int'}

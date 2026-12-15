@@ -18,6 +18,7 @@ type Def struct {
 	Live    bool     `json:"live"`
 	Secret  bool     `json:"secret"`
 	Values  []string `json:"values,omitempty"`
+	Labels  []string `json:"labels,omitempty"`
 }
 
 var Registry = []Def{
@@ -61,12 +62,12 @@ var Registry = []Def{
 	{Key: "GOSOPDS_TORRENT_TORRENT", Default: "", Type: "string", Desc: "Путь к .torrent-файлу внутри контейнера (альтернатива магниту)"},
 	{Key: "GOSOPDS_TORRENT_PRUNE", Default: "true", Type: "bool", Desc: "Удалять из библиотеки файлы, пропавшие из торрента"},
 	{Key: "GOSOPDS_TORRENT_DIR", Default: "", Type: "string", Desc: "Каталог дельта-загрузки (пусто — <RootLib>/incomplete)"},
-	{Key: "GOSOPDS_BOOKTRACKER_ENABLE", Default: "true", Type: "bool", Desc: "Фоновое слежение за темой booktracker.org: при обновлении раздачи magnet меняется автоматически"},
+	{Key: "GOSOPDS_BOOKTRACKER_ENABLE", Default: "true", Type: "bool", Desc: "Фоновое обновление ссылки на скачивание"},
 	{Key: "GOSOPDS_BOOKTRACKER_URL", Default: "https://booktracker.org/viewtopic.php?t=46979", Type: "string", Desc: "Ссылка на тему раздачи booktracker.org (можно указать только id темы)"},
-	{Key: "GOSOPDS_BOOKTRACKER_INTERVAL", Default: "604800", Type: "int", Desc: "Интервал проверки темы в секундах (минимум 60)"},
+	{Key: "GOSOPDS_BOOKTRACKER_INTERVAL", Default: "604800", Type: "int", Values: []string{"86400", "604800", "1209600", "2592000"}, Labels: []string{"Минимум один день", "Раз в неделю", "Раз в 2 недели", "Раз в месяц"}, Desc: "Интервал проверки темы"},
 	{Key: "GOSOPDS_BOOKTRACKER_AUTOAPPLY", Default: "confirm", Type: "string", Values: []string{"confirm", "true", "false"}, Desc: "Режим применения нового magnet из темы: confirm — уведомление и применение по кнопке «Применить» в админке; true — применить автоматически (после sanity-гейта); false — только уведомление"},
-	{Key: "GOSOPDS_BOOKTRACKER_MAX_SIZE_GB", Default: "2048", Type: "int", Desc: "Sanity-гейт: максимальный размер раздачи для применения, ГБ"},
-	{Key: "GOSOPDS_BOOKTRACKER_MAX_FILES", Default: "20000", Type: "int", Desc: "Sanity-гейт: максимальное количество файлов в раздаче"},
+	{Key: "GOSOPDS_BOOKTRACKER_MAX_SIZE_GB", Default: "2048", Type: "int", Desc: "Максимальный размер раздачи для применения, ГБ"},
+	{Key: "GOSOPDS_BOOKTRACKER_MAX_FILES", Default: "20000", Type: "int", Desc: "Максимальное количество файлов в раздаче"},
 	{Key: "GOSOPDS_BOOKTRACKER_NOTIFY", Default: "true", Type: "bool", Desc: "Уведомлять в Telegram об обнаружении и применении обновлений раздачи"},
 }
 
@@ -88,6 +89,19 @@ func Validate(d Def, value string) (string, error) {
 		if err != nil {
 			return "", ErrBadValue
 		}
+		if len(d.Values) > 0 {
+			v := strings.TrimSpace(value)
+			ok := false
+			for _, allowed := range d.Values {
+				if v == allowed {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				return "", ErrBadValue
+			}
+		}
 		if d.Key == "GOSOPDS_COVER_QUALITY" && (n < 1 || n > 100) {
 			return "", ErrBadValue
 		}
@@ -104,9 +118,6 @@ func Validate(d Def, value string) (string, error) {
 			return "", ErrBadValue
 		}
 		if (d.Key == "GOSOPDS_MAXITEMS" || d.Key == "GOSOPDS_SPLITITEMS") && n <= 0 {
-			return "", ErrBadValue
-		}
-		if d.Key == "GOSOPDS_BOOKTRACKER_INTERVAL" && n < 60 {
 			return "", ErrBadValue
 		}
 		if (d.Key == "GOSOPDS_BOOKTRACKER_MAX_SIZE_GB" || d.Key == "GOSOPDS_BOOKTRACKER_MAX_FILES") && n < 1 {

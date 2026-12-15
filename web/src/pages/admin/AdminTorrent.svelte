@@ -448,8 +448,8 @@
                   disabled={busy}
                   onchange={(e) => save(it.key, e.target.value)}
                 >
-                  {#each it.values as v (v)}
-                    <option value={v}>{v}</option>
+                  {#each it.values as v, i (v)}
+                    <option value={v}>{it.labels && it.labels[i] ? it.labels[i] : v}</option>
                   {/each}
                 </select>
               {:else}
