@@ -1,7 +1,6 @@
 package config
 
 import (
-	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -9,11 +8,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gosopds/internal/logging"
 )
 
 const IncompleteDirName = "incomplete"
 
-var cfgLog = slog.Default().With("component", "config")
+var cfgLog = logging.Component("config")
 
 const (
 	// scanWorkerReserve — ядра, которые остаются писателю bbolt, HTTP и сервисным

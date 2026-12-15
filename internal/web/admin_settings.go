@@ -3,7 +3,6 @@ package web
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,11 +11,12 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"gosopds/internal/config"
+	"gosopds/internal/logging"
 	"gosopds/internal/settings"
 	"gosopds/internal/store"
 )
 
-var webLog = slog.Default().With("component", "web")
+var webLog = logging.Component("web")
 
 type adminSettingItem struct {
 	settings.Def

@@ -15,6 +15,7 @@ import (
 	"gosopds/internal/bot"
 	"gosopds/internal/config"
 	"gosopds/internal/covers"
+	"gosopds/internal/logging"
 	"gosopds/internal/opds"
 	"gosopds/internal/scan"
 	"gosopds/internal/search"
@@ -151,7 +152,7 @@ func Run(ctx context.Context, args []string) error {
 		return fmt.Errorf("store: %w", err)
 	}
 
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	log := logging.L()
 	srvLog := log.With("component", "serve")
 	scanLog := log.With("component", "scan")
 	watchLog := log.With("component", "watch")
@@ -174,7 +175,7 @@ func Run(ctx context.Context, args []string) error {
 			return fmt.Errorf("auth: %w", err)
 		}
 		if created {
-			fmt.Println("gosopds: admin user created:", cfg.AdminUser)
+			srvLog.Info("admin user created", "user", cfg.AdminUser)
 		}
 	}
 
@@ -305,7 +306,7 @@ func Run(ctx context.Context, args []string) error {
 		srv.Shutdown(shutdownCtx)
 	}()
 
-	fmt.Println("gosopds: listening on", cfg.ListenAddr)
+	srvLog.Info("listening", "addr", cfg.ListenAddr)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}

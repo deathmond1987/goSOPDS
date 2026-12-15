@@ -3,12 +3,12 @@ package search
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
 
+	"gosopds/internal/logging"
 	"gosopds/internal/store"
 )
 
@@ -21,7 +21,7 @@ func ReindexAll(ctx context.Context, st *store.Store, log *slog.Logger) (Reindex
 		return ReindexStats{}, err
 	}
 	if log == nil {
-		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+		log = logging.Discard()
 	}
 	var total int
 	if err := st.View(func(tx *bolt.Tx) error {

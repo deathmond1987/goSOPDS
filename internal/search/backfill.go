@@ -3,12 +3,12 @@ package search
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
 
+	"gosopds/internal/logging"
 	"gosopds/internal/store"
 )
 
@@ -16,7 +16,7 @@ const backfillChunk = 5000
 
 func BackfillTitles(ctx context.Context, st *store.Store, log *slog.Logger) {
 	if log == nil {
-		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+		log = logging.Discard()
 	}
 	skip := false
 	full := false

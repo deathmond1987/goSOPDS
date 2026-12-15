@@ -15,6 +15,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"gosopds/internal/logging"
 	"gosopds/internal/store"
 	"gosopds/internal/torrent"
 )
@@ -37,7 +38,7 @@ const (
 // применением/sanity-гейтом. var — для подмены в тестах.
 var previewTimeout = 2 * time.Minute
 
-var btLog = slog.Default().With("component", "booktracker")
+var btLog = logging.Component("booktracker")
 
 type Settings struct {
 	Enabled   bool
@@ -195,7 +196,7 @@ type Watcher struct {
 
 func NewWatcher(st *store.Store, log *slog.Logger) *Watcher {
 	if log == nil {
-		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+		log = logging.Discard()
 	}
 	return &Watcher{st: st, log: log}
 }

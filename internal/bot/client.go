@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/net/proxy"
+
+	"gosopds/internal/logging"
 )
 
 const (
@@ -79,7 +81,7 @@ func newAPIClient(base, token, proxyURL string) *apiClient {
 
 func newAPIClientLog(base, token, proxyURL string, log *slog.Logger) *apiClient {
 	if log == nil {
-		log = slog.Default().With("component", "bot")
+		log = logging.Component("bot")
 	}
 	transport := &http.Transport{}
 	transport.DialContext = (&net.Dialer{Timeout: apiConnectTimeout}).DialContext

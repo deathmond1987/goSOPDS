@@ -9,6 +9,7 @@ import (
 
 	"gosopds/internal/bot"
 	"gosopds/internal/covers"
+	"gosopds/internal/logging"
 	"gosopds/internal/scan"
 	"gosopds/internal/search"
 	"gosopds/internal/serve"
@@ -17,6 +18,8 @@ import (
 )
 
 func main() {
+	logging.Install()
+
 	cmd := "serve"
 	args := []string(nil)
 	if len(os.Args) >= 2 {

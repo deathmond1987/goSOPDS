@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"gosopds/internal/config"
+	"gosopds/internal/logging"
 	"gosopds/internal/store"
 )
 
@@ -60,7 +60,7 @@ func reindex(ctx context.Context) error {
 		return err
 	}
 	defer st.Close()
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil)).With("component", "search")
+	log := logging.Component("search")
 	stats, err := ReindexAll(ctx, st, log)
 	if err != nil {
 		return err

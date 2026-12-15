@@ -15,6 +15,7 @@ import (
 
 	"gosopds/internal/config"
 	"gosopds/internal/covers"
+	"gosopds/internal/logging"
 	"gosopds/internal/store"
 )
 
@@ -47,7 +48,7 @@ func New(st *store.Store, cv *covers.Cache, cfg config.Config) *Bot {
 		st:   st,
 		cv:   cv,
 		cfg:  cfg,
-		log:  slog.Default().With("component", "bot"),
+		log:  logging.Component("bot"),
 		perf: newPerfCounters(),
 		fm:   newFormatter(defaultBooksPerPage, defaultMaxAnnotation, st),
 	}

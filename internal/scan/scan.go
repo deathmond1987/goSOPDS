@@ -23,6 +23,7 @@ import (
 
 	"gosopds/internal/config"
 	"gosopds/internal/inpx"
+	"gosopds/internal/logging"
 	"gosopds/internal/search"
 	"gosopds/internal/store"
 )
@@ -150,7 +151,7 @@ func New(st *store.Store, cfg config.Config, log *slog.Logger) *Scanner {
 
 func Run(ctx context.Context, args []string) error {
 	cfg := config.Load()
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil)).With("component", "scan")
+	log := logging.Component("scan")
 	st, err := store.Open(cfg.DBPath())
 	if err != nil {
 		return err

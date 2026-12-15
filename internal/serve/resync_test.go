@@ -3,11 +3,12 @@ package serve
 import (
 	"bytes"
 	"errors"
-	"log/slog"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"gosopds/internal/logging"
 )
 
 var errResyncBoom = errors.New("boom")
@@ -135,14 +136,14 @@ func TestResyncTriggerLogsFailureAndStaysUsable(t *testing.T) {
 			defer rec.leave()
 			return errResyncBoom
 		},
-		slog.New(slog.NewTextHandler(&buf, nil)).With("component", "booktracker"),
+		logging.New(&buf).With("component", "booktracker"),
 	)
 
 	trig.request()
 	trig.request()
 
 	out := buf.String()
-	if !strings.Contains(out, "component=booktracker") || !strings.Contains(out, "resync failed") || !strings.Contains(out, "boom") {
+	if !strings.Contains(out, "[booktracker]") || !strings.Contains(out, "resync failed") || !strings.Contains(out, "boom") {
 		t.Fatalf("log = %q, want the resync failure", out)
 	}
 	calls, _ := rec.snapshot()
