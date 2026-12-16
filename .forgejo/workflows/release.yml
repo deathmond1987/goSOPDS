@@ -132,7 +132,7 @@ jobs:
         run: |
           set -eu
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg
+          apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg iproute2
           install -m 0755 -d /etc/apt/keyrings
           curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc]" \
@@ -149,7 +149,13 @@ jobs:
           image="$registry/$owner/gosopds"
           version="${TAG#v}"
           token="${TOKEN:-$GITHUB_TOKEN}"
-          echo "$token" | docker login "$registry" -u "$owner" --password-stdin
+          gw="$(ip route show default | awk '{print $3; exit}')"
+          [ -n "$gw" ] || { echo "no default gateway detected"; exit 1; }
+          export DOCKER_HOST="tcp://${gw}:2375"
+          docker info > /dev/null || { echo "cannot reach docker daemon at $DOCKER_HOST"; exit 1; }
+          mkdir -p ~/.docker
+          printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry" \
+            "$(printf '%s:%s' "$owner" "$token" | base64 -w0)" > ~/.docker/config.json
           docker build \
             --build-arg "VERSION=$TAG" \
             -t "$image:$version-amd64" \
