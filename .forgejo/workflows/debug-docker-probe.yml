@@ -14,6 +14,19 @@ jobs:
       REPO: ${{ github.repository }}
       TOKEN: ${{ secrets.DEPLOY_TOKEN }}
     steps:
+      - name: Probe goproxy mirrors
+        run: |
+          mod="github.com/spf13/cobra"
+          ver="v1.8.1"
+          for p in https://proxy.golang.org https://goproxy.cn https://goproxy.io https://mirrors.ustc.edu.cn/goproxy https://mirrors.tuna.tsinghua.edu.cn/goproxy; do
+            t0=$(date +%s%N)
+            code=$(curl -s -o /dev/null -m 10 -w "%{http_code}" "$p/github.com/go-logr/logr/@v/list" || echo "000")
+            t1=$(date +%s%N)
+            lat=$(( (t1 - t0) / 1000000 ))
+            res=$(curl -s -o /dev/null -m 20 -w "%{http_code} %{size_download}B %{speed_download}B/s" "$p/$mod/@v/$ver.zip" || echo "fail")
+            echo "$p | list: $code ${lat}ms | zip: $res"
+          done
+
       - name: Probe docker via dind gateway
         run: |
           set -eu
