@@ -1,34 +1,25 @@
-name: Debug docker probe
+name: Debug docker probe 2
 
 on:
   push:
-    tags: ['debug-*']
+    tags: ['debug2-*']
 
 jobs:
-  probe-nocontainer:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Probe host env
-        run: |
-          echo "== id: $(id)"
-          echo "== hostname: $(hostname)"
-          head -2 /etc/os-release 2>/dev/null || echo "no os-release"
-          echo "== docker.sock:"
-          ls -la /var/run/docker.sock 2>&1 || echo NO_SOCKET
-          echo "== docker cli: $(command -v docker || echo NONE)"
-          echo "== apt-get: $(command -v apt-get || echo NONE)"
-          echo "== cgroup:"
-          head -3 /proc/1/cgroup 2>/dev/null || true
-
-  probe-container:
+  probe:
     runs-on: ubuntu-latest
     container:
       image: node:26-bookworm
     steps:
-      - name: Probe job container env
+      - name: Probe privileges
         run: |
           echo "== id: $(id)"
-          echo "== docker.sock:"
-          ls -la /var/run/docker.sock 2>&1 || echo NO_SOCKET
-          echo "== cgroup:"
-          head -3 /proc/1/cgroup 2>/dev/null || true
+          grep -E "CapEff|CapBnd|Seccomp:" /proc/self/status
+          echo "== userns:"
+          unshare -Urm true 2>&1 && echo USERNS_OK || echo USERNS_FAIL
+          echo "== mount tmpfs:"
+          mkdir -p /tmp/mtest
+          mount -t tmpfs none /tmp/mtest 2>&1 && echo MOUNT_OK && umount /tmp/mtest || echo MOUNT_FAIL
+          echo "== fuse:"
+          ls -la /dev/fuse 2>&1 || echo NO_FUSE
+          echo "== newproc:"
+          unshare -Urm -p --fork true 2>&1 && echo NEWPROC_OK || echo NEWPROC_FAIL
