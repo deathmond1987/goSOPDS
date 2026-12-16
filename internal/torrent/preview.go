@@ -45,7 +45,7 @@ func PreviewMeta(ctx context.Context, magnet, proxy string, log *slog.Logger) (*
 			log.Warn("torrent preview: proxy ignored, connecting directly", "error", err)
 		} else {
 			cfg.ListenPacket = func(network, addr string) (net.PacketConn, error) {
-				return newSocksUDPConn(ctx, proxyAddr, auth, remoteDNS)
+				return newSocksUDPConn(ctx, proxyAddr, auth, remoteDNS, log)
 			}
 		}
 	}

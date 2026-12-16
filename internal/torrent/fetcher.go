@@ -150,7 +150,7 @@ func (f *anacrolixFetcher) open(key string, spec *torrent.TorrentSpec, req Fetch
 		} else {
 			f.log.Info("socks5 proxy for dht and utp", "proxy", proxyAddr, "remote_dns", remoteDNS)
 			cfg.ListenPacket = func(network, addr string) (net.PacketConn, error) {
-				return newSocksUDPConn(sctx, proxyAddr, auth, remoteDNS)
+				return newSocksUDPConn(sctx, proxyAddr, auth, remoteDNS, f.log)
 			}
 		}
 	}

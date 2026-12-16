@@ -7,6 +7,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,7 +49,10 @@ func (d domainAddr) String() string  { return net.JoinHostPort(d.host, strconv.I
 
 type fakeSocksServer struct {
 	t            *testing.T
+	mu           sync.Mutex
 	ln           net.Listener
+	connsAddr    string
+	conns        map[net.Conn]bool
 	requireAuth  bool
 	authUser     string
 	authPass     string
@@ -67,28 +71,88 @@ func newFakeSocksServer(t *testing.T) *fakeSocksServer {
 	s := &fakeSocksServer{
 		t:          t,
 		ln:         ln,
+		connsAddr:  ln.Addr().String(),
+		conns:      make(map[net.Conn]bool),
 		dstSeen:    make(chan string, 16),
 		domainSeen: make(chan string, 16),
 	}
 	go s.acceptLoop()
-	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(func() {
+		s.mu.Lock()
+		cur := s.ln
+		s.mu.Unlock()
+		if cur != nil {
+			cur.Close()
+		}
+	})
 	return s
 }
 
 func (s *fakeSocksServer) Addr() string { return s.ln.Addr().String() }
 
+// Kill имитирует падение прокси: закрывает listener и все живые ctrl-соединения,
+// из-за чего туннель у клиента обрывается.
+func (s *fakeSocksServer) Kill() {
+	s.mu.Lock()
+	ln := s.ln
+	s.ln = nil
+	conns := make([]net.Conn, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
+	s.conns = make(map[net.Conn]bool)
+	s.mu.Unlock()
+	ln.Close()
+	for _, c := range conns {
+		c.Close()
+	}
+}
+
+// Revive поднимает прокси заново на том же адресе.
+func (s *fakeSocksServer) Revive(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	if s.ln != nil {
+		s.mu.Unlock()
+		return
+	}
+	addr := s.connsAddr
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		s.mu.Unlock()
+		t.Fatalf("revive listener on %s: %v", addr, err)
+	}
+	s.ln = ln
+	s.mu.Unlock()
+	go s.acceptLoop()
+}
+
 func (s *fakeSocksServer) acceptLoop() {
 	for {
-		c, err := s.ln.Accept()
+		s.mu.Lock()
+		ln := s.ln
+		s.mu.Unlock()
+		if ln == nil {
+			return
+		}
+		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
+		s.mu.Lock()
+		s.conns[c] = true
+		s.mu.Unlock()
 		go s.serve(c)
 	}
 }
 
 func (s *fakeSocksServer) serve(c net.Conn) {
-	defer c.Close()
+	defer func() {
+		s.mu.Lock()
+		delete(s.conns, c)
+		s.mu.Unlock()
+		c.Close()
+	}()
 	head := make([]byte, 2)
 	if _, err := io.ReadFull(c, head); err != nil {
 		return
@@ -222,7 +286,7 @@ func testCtx(t *testing.T) context.Context {
 
 func TestSocksUDPConnRoundTrip(t *testing.T) {
 	srv := newFakeSocksServer(t)
-	pc, err := newSocksUDPConn(testCtx(t), srv.Addr(), nil, false)
+	pc, err := newSocksUDPConn(testCtx(t), srv.Addr(), nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +328,7 @@ func TestSocksUDPConnRoundTrip(t *testing.T) {
 
 func TestSocksUDPConnRemoteDNS(t *testing.T) {
 	srv := newFakeSocksServer(t)
-	pc, err := newSocksUDPConn(testCtx(t), srv.Addr(), nil, true)
+	pc, err := newSocksUDPConn(testCtx(t), srv.Addr(), nil, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +348,7 @@ func TestSocksUDPConnRemoteDNS(t *testing.T) {
 
 func TestSocksUDPConnLocalDNSFailsForDomain(t *testing.T) {
 	srv := newFakeSocksServer(t)
-	pc, err := newSocksUDPConn(testCtx(t), srv.Addr(), nil, false)
+	pc, err := newSocksUDPConn(testCtx(t), srv.Addr(), nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,16 +363,16 @@ func TestSocksUDPConnAuth(t *testing.T) {
 	srv.requireAuth = true
 	srv.authUser = "u"
 	srv.authPass = "p"
-	if _, err := newSocksUDPConn(testCtx(t), srv.Addr(), nil, false); err == nil {
+	if _, err := newSocksUDPConn(testCtx(t), srv.Addr(), nil, false, nil); err == nil {
 		t.Fatal("no credentials against auth server = nil error, want error")
 	}
 	wrong := &proxy.Auth{User: "u", Password: "x"}
-	if _, err := newSocksUDPConn(testCtx(t), srv.Addr(), wrong, false); err == nil ||
+	if _, err := newSocksUDPConn(testCtx(t), srv.Addr(), wrong, false, nil); err == nil ||
 		!strings.Contains(err.Error(), "authentication failed") {
 		t.Fatalf("wrong credentials error = %v", err)
 	}
 	good := &proxy.Auth{User: "u", Password: "p"}
-	pc, err := newSocksUDPConn(testCtx(t), srv.Addr(), good, false)
+	pc, err := newSocksUDPConn(testCtx(t), srv.Addr(), good, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +382,7 @@ func TestSocksUDPConnAuth(t *testing.T) {
 func TestSocksUDPConnAssociateRejected(t *testing.T) {
 	srv := newFakeSocksServer(t)
 	srv.associateRep = 0x01
-	_, err := newSocksUDPConn(testCtx(t), srv.Addr(), nil, false)
+	_, err := newSocksUDPConn(testCtx(t), srv.Addr(), nil, false, nil)
 	if err == nil || !strings.Contains(err.Error(), "UDP associate rejected") {
 		t.Fatalf("associate rejected error = %v", err)
 	}
@@ -330,7 +394,67 @@ func TestSocksUDPConnDialFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	ln.Close()
-	if _, err := newSocksUDPConn(testCtx(t), ln.Addr().String(), nil, false); err == nil {
+	if _, err := newSocksUDPConn(testCtx(t), ln.Addr().String(), nil, false, nil); err == nil {
 		t.Fatal("dial failure = nil error, want error")
+	}
+}
+
+// TestSocksUDPConnRestoredAfterProxyRestart имитирует рестарт прокси: туннель
+// рвётся, следующее чтение прозрачно пересоздаёт ctrl и выполняет повторный
+// ASSOCIATE, после чего датаграммы снова ходят.
+func TestSocksUDPConnRestoredAfterProxyRestart(t *testing.T) {
+	srv := newFakeSocksServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	pc, err := newSocksUDPConn(ctx, srv.Addr(), nil, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	dst := &net.UDPAddr{IP: net.ParseIP("9.9.9.9"), Port: 4000}
+	if _, err := pc.WriteTo([]byte("ping"), dst); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-srv.dstSeen:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server never saw the pre-restart datagram")
+	}
+	buf := make([]byte, 512)
+	pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := pc.ReadFrom(buf); err != nil {
+		t.Fatalf("pre-restart round trip: %v", err)
+	}
+
+	srv.Kill()
+	srv.Revive(t)
+
+	// Чтение попадает в мёртвый ctrl, пересоздаёт туннель и уже на новом ctrl
+	// ждёт пакет до дедлайна: ошибка здесь ожидаема, туннель должен ожить.
+	pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := pc.ReadFrom(buf); err == nil {
+		t.Fatal("read across the dead tunnel = nil error, want deadline exceeded")
+	}
+	if _, err := pc.WriteTo([]byte("ping2"), dst); err != nil {
+		t.Fatalf("WriteTo after restore: %v", err)
+	}
+	select {
+	case got := <-srv.dstSeen:
+		if got != "9.9.9.9:4000" {
+			t.Errorf("server saw dst %q after restore", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("server never saw the post-restore datagram")
+	}
+	pc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, addr, err := pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom after restore: %v", err)
+	}
+	if string(buf[:n]) != "ping2" {
+		t.Errorf("payload = %q, want ping2", buf[:n])
+	}
+	if addr.String() != "1.2.3.4:4000" {
+		t.Errorf("reply addr = %q, want 1.2.3.4:4000", addr.String())
 	}
 }
