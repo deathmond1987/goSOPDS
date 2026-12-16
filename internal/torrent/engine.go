@@ -26,14 +26,15 @@ import (
 const bucketName = "torrent"
 
 const (
-	StatusIdle      = "idle"
-	StatusSearching = "searching"
-	StatusVerifying = "verifying"
-	StatusFetching  = "fetching"
-	StatusPlacing   = "placing"
-	StatusDone      = "done"
-	StatusStopped   = "stopped"
-	StatusError     = "error"
+	StatusIdle        = "idle"
+	StatusSearching   = "searching"
+	StatusVerifying   = "verifying"
+	StatusFetching    = "fetching"
+	StatusPlacing     = "placing"
+	StatusDone        = "done"
+	StatusStopped     = "stopped"
+	StatusInterrupted = "interrupted"
+	StatusError       = "error"
 )
 
 type stateDoc struct {
@@ -209,6 +210,9 @@ func (e *Engine) tick(ctx context.Context) {
 	if state.InfoHash == peek.InfoHash && state.Status == StatusStopped {
 		return
 	}
+	if state.InfoHash == peek.InfoHash && state.Status == StatusInterrupted {
+		e.log.Info("resuming sync interrupted by shutdown", "infohash", state.InfoHash)
+	}
 	if state.InfoHash == peek.InfoHash && state.Status == StatusDone {
 		// "синхронизировано" — это утверждение о библиотеке, а не о прошлой
 		// сессии: файлы могли удалить или усечь между запусками. Сверка по
@@ -305,6 +309,22 @@ func (e *Engine) waitSyncStopped(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// cancelStatus разбирает отмену закачки на две разные по смыслу вещи.
+// Остановку пользователем отменяет только Engine.Stop, поэтому родительский
+// контекст остаётся жив: такое состояние (stopped) тик уважать не должен.
+// Остановку процесса отменяет и родительский контекст — закачка не остановлена
+// пользователем, а прервана выключением, и после перезапуска должна
+// продолжиться сама (interrupted). Для не-отмены возвращает "".
+func cancelStatus(ctx context.Context, err error) string {
+	if err == nil || !errors.Is(err, context.Canceled) {
+		return ""
+	}
+	if ctx.Err() != nil {
+		return StatusInterrupted
+	}
+	return StatusStopped
 }
 
 func (e *Engine) backoffActive() bool {
@@ -409,8 +429,8 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 		},
 	})
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			e.saveStateKeepProgress(stateDoc{Status: StatusStopped, InfoHash: peek.InfoHash, Name: peek.Name})
+		if st := cancelStatus(ctx, err); st != "" {
+			e.saveStateKeepProgress(stateDoc{Status: st, InfoHash: peek.InfoHash, Name: peek.Name})
 			return err
 		}
 		e.saveStateKeepProgress(stateDoc{Status: StatusError, InfoHash: peek.InfoHash, Name: peek.Name, Error: err.Error()})
@@ -427,7 +447,12 @@ func (e *Engine) runSync(ctx context.Context, s torrentSettings, peek *TorrentIn
 			}
 		}
 		if err := verifyPlaced(cctx, meta, e.cfg.RootLib, e.log); err != nil {
-			e.saveStateKeepProgress(stateDoc{Status: StatusError, InfoHash: meta.InfoHash, Name: meta.Name, Error: err.Error()})
+			st := cancelStatus(ctx, err)
+			doc := stateDoc{Status: StatusError, InfoHash: meta.InfoHash, Name: meta.Name, Error: err.Error()}
+			if st != "" {
+				doc = stateDoc{Status: st, InfoHash: meta.InfoHash, Name: meta.Name}
+			}
+			e.saveStateKeepProgress(doc)
 			return fmt.Errorf("torrent: verify placed: %w", err)
 		}
 	}
