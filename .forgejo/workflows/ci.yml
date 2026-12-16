@@ -9,6 +9,9 @@ defaults:
   run:
     shell: bash
 
+env:
+  GOPROXY: "https://goproxy.cn|https://proxy.golang.org|direct"
+
 jobs:
   test:
     runs-on: ubuntu-latest

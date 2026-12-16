@@ -10,6 +10,7 @@ defaults:
 
 env:
   REPO: ${{ github.repository }}
+  GOPROXY: "https://goproxy.cn|https://proxy.golang.org|direct"
 
 jobs:
   test:
@@ -158,6 +159,7 @@ jobs:
             "$(printf '%s:%s' "$owner" "$token" | base64 -w0)" > ~/.docker/config.json
           docker build \
             --build-arg "VERSION=$TAG" \
+            --build-arg "GOPROXY=$GOPROXY" \
             -t "$image:$version-amd64" \
             -t "$image:$version" \
             -t "$image:latest" \

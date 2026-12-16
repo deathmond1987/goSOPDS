@@ -7,6 +7,8 @@ RUN npm run build --prefix web
 
 FROM golang:1.27-alpine AS build
 ARG VERSION=dev
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY third_party/fb2cng/go.mod ./third_party/fb2cng/
