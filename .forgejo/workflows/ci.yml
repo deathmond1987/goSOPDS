@@ -24,7 +24,7 @@ jobs:
           apt-get install -y -qq --no-install-recommends nodejs
           node --version
 
-      - uses: https://data.forgejo.org/actions/checkout@v7
+      - uses: https://data.forgejo.org/actions/checkout@v4
 
       - name: Build SPA
         run: |

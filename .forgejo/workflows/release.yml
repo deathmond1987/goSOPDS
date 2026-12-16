@@ -25,7 +25,7 @@ jobs:
           curl -fsSL https://deb.nodesource.com/setup_26.x | bash -
           apt-get install -y -qq --no-install-recommends nodejs
 
-      - uses: https://data.forgejo.org/actions/checkout@v7
+      - uses: https://data.forgejo.org/actions/checkout@v4
 
       - name: Build SPA
         run: |
@@ -68,7 +68,7 @@ jobs:
           curl -fsSL https://deb.nodesource.com/setup_26.x | bash -
           apt-get install -y -qq --no-install-recommends nodejs
 
-      - uses: https://data.forgejo.org/actions/checkout@v7
+      - uses: https://data.forgejo.org/actions/checkout@v4
 
       - name: Build SPA
         run: |
@@ -126,7 +126,7 @@ jobs:
       SERVER: ${{ github.server_url }}
       TOKEN: ${{ secrets.DEPLOY_TOKEN }}
     steps:
-      - uses: https://data.forgejo.org/actions/checkout@v7
+      - uses: https://data.forgejo.org/actions/checkout@v4
 
       - name: Setup Docker CLI
         run: |
