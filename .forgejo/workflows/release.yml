@@ -1,0 +1,164 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  REPO: ${{ github.repository }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container:
+      image: golang:1.27-bookworm
+    steps:
+      - name: Setup Node.js
+        run: |
+          set -eu
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg
+          curl -fsSL https://deb.nodesource.com/setup_26.x | bash -
+          apt-get install -y -qq --no-install-recommends nodejs
+
+      - uses: https://data.forgejo.org/actions/checkout@v7
+
+      - name: Build SPA
+        run: |
+          npm ci --prefix web
+          npm run build --prefix web
+
+      - name: gofmt
+        run: |
+          out=$(gofmt -l ./cmd ./internal ./tools)
+          if [ -n "$out" ]; then
+            echo "gofmt required for:"
+            echo "$out"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test ./...
+
+  # Бинарники и публикация релиза в одном джобе: у форходжо нет хранилища
+  # артефактов между джобами, а кросс-компиляция трёх архитектур занимает
+  # единицы секунд.
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    container:
+      image: golang:1.27-bookworm
+    env:
+      TAG: ${{ github.ref_name }}
+      SERVER: ${{ github.server_url }}
+      TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+    steps:
+      - name: Setup Node.js
+        run: |
+          set -eu
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg
+          curl -fsSL https://deb.nodesource.com/setup_26.x | bash -
+          apt-get install -y -qq --no-install-recommends nodejs
+
+      - uses: https://data.forgejo.org/actions/checkout@v7
+
+      - name: Build SPA
+        run: |
+          npm ci --prefix web
+          npm run build --prefix web
+
+      - name: Build binaries
+        run: |
+          set -eu
+          version="${TAG#v}"
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+              -ldflags "-s -w -X gosopds/internal/version.Value=$version" \
+              -o "dist/gosopds-linux-$arch" ./cmd/gosopds
+          done
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath \
+            -ldflags "-s -w -X gosopds/internal/version.Value=$version" \
+            -o dist/gosopds-linux-armv7 ./cmd/gosopds
+          (cd dist && for f in gosopds-linux-*; do tar -czf "$f.tar.gz" "$f"; done)
+          (cd dist && sha256sum gosopds-linux-*.tar.gz > sha256sums.txt)
+
+      - name: Create release and upload assets
+        run: |
+          set -eu
+          token="${TOKEN:-$GITHUB_TOKEN}"
+          api="${SERVER%/}/api/v1"
+          owner="${REPO%%/*}"
+          repo="${REPO##*/}"
+          id=$(curl -fsS -X POST "$api/repos/$owner/$repo/releases" \
+            -H "Authorization: token $token" \
+            -H "Content-Type: application/json" \
+            -d "{\"tag_name\": \"$TAG\", \"name\": \"$TAG\"}" \
+            | grep -oE '"id":[0-9]+' | head -n1 | cut -d: -f2)
+          if [ -z "$id" ]; then
+            echo "release creation failed" >&2
+            exit 1
+          fi
+          for f in dist/gosopds-linux-*.tar.gz dist/sha256sums.txt; do
+            curl -fsS -X POST "$api/repos/$owner/$repo/releases/$id/assets" \
+              -H "Authorization: token $token" \
+              -F "attachment=@$f"
+          done
+          echo "release created: $SERVER$owner/$repo/releases/tag/$TAG"
+
+  # Единственный раннер — amd64; многоразрядная сборка под эмуляцией отброшена,
+  # как и в GitHub-версии, но без манифеста: тег latest указывает на amd64-образ.
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    container:
+      image: node:26-bookworm
+    env:
+      TAG: ${{ github.ref_name }}
+      SHA: ${{ github.sha }}
+      SERVER: ${{ github.server_url }}
+      TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v7
+
+      - name: Setup Docker CLI
+        run: |
+          set -eu
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg
+          install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc]" \
+            "https://download.docker.com/linux/debian bookworm stable" > /etc/apt/sources.list.d/docker.list
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends docker-ce-cli
+          docker --version
+
+      - name: Build and push
+        run: |
+          set -eu
+          registry="${SERVER#*://}"; registry="${registry%/}"
+          owner="${REPO%%/*}"; owner="${owner,,}"
+          image="$registry/$owner/gosopds"
+          version="${TAG#v}"
+          token="${TOKEN:-$GITHUB_TOKEN}"
+          echo "$token" | docker login "$registry" -u "$owner" --password-stdin
+          docker build \
+            --build-arg "VERSION=$TAG" \
+            -t "$image:$version-amd64" \
+            -t "$image:$version" \
+            -t "$image:latest" \
+            --label "org.opencontainers.image.source=$SERVER$REPO" \
+            --label "org.opencontainers.image.revision=$SHA" \
+            --label "org.opencontainers.image.version=$version" \
+            .
+          for t in "$version-amd64" "$version" latest; do
+            docker push "$image:$t"
+          done
