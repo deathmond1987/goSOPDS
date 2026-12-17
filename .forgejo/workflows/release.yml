@@ -6,25 +6,24 @@ on:
 
 defaults:
   run:
-    shell: bash
+    shell: sh
 
 env:
   REPO: ${{ github.repository }}
   GOPROXY: "https://goproxy.cn|https://proxy.golang.org|direct"
 
 jobs:
+  # Проверка тега: сборка SPA (она нужна для go:embed в internal/web/dist),
+  # gofmt, go vet, go test. Ничего не публикует; от него зависят release
+  # и docker. Контейнер golang:1.27-alpine: nodejs 26 и git через apk
+  # ставятся за секунды; на debian apt+nodesource занимали ~2.5 минуты.
   test:
     runs-on: ubuntu-latest
     container:
-      image: golang:1.27-bookworm
+      image: golang:1.27-alpine
     steps:
-      - name: Install Node.js for SPA build
-        run: |
-          set -eu
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg
-          curl -fsSL https://deb.nodesource.com/setup_26.x | bash -
-          apt-get install -y -qq --no-install-recommends nodejs
+      - name: Install git and Node.js (checkout action + SPA build)
+        run: apk add --no-cache git nodejs
 
       - uses: https://data.forgejo.org/actions/checkout@v4
 
@@ -48,26 +47,22 @@ jobs:
       - name: Run unit tests (go test)
         run: go test ./...
 
-  # Бинарники и публикация релиза в одном джобе: у форходжо нет хранилища
-  # артефактов между джобами, а кросс-компиляция трёх архитектур занимает
-  # единицы секунд.
+  # Публикация релиза: кросс-компиляция бинарников (linux amd64/arm64/armv7)
+  # и создание релиза в Forgejo с загрузкой ассетов. Бинарники и релиз в одном
+  # джобе: между джобами нет хранилища артефактов, а кросс-компиляция трёх
+  # архитектур занимает единицы секунд.
   release:
     needs: test
     runs-on: ubuntu-latest
     container:
-      image: golang:1.27-bookworm
+      image: golang:1.27-alpine
     env:
       TAG: ${{ github.ref_name }}
       SERVER: ${{ github.server_url }}
       TOKEN: ${{ secrets.DEPLOY_TOKEN }}
     steps:
-      - name: Install Node.js for SPA build
-        run: |
-          set -eu
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg
-          curl -fsSL https://deb.nodesource.com/setup_26.x | bash -
-          apt-get install -y -qq --no-install-recommends nodejs
+      - name: Install git and Node.js (checkout action + SPA build)
+        run: apk add --no-cache git nodejs
 
       - uses: https://data.forgejo.org/actions/checkout@v4
 
@@ -114,20 +109,24 @@ jobs:
           done
           echo "release created: ${SERVER%/}/$owner/$repo/releases/tag/$TAG"
 
-  # Пропечённый образ зависимостей для стадии build. Пересобирается только при
-  # изменении go.mod / go.sum / third_party/fb2cng/go.mod / Dockerfile.deps
-  # (хеш содержимого → тег deps-<hash>); иначе docker-джоба просто берёт образ
-  # из реестра и экономит ~40с на go mod download.
+  # Пропечённый образ Go-зависимостей (Dockerfile.deps) для стадии build.
+  # Тег = deps-<хеш>: зависит только от go.mod / go.sum /
+  # third_party/fb2cng/go.mod / Dockerfile.deps. Если тег уже есть в реестре,
+  # шаг сборки пропускается (if); иначе образ собирается и пушится в реестр.
+  # Docker-джоба стартует с FROM этого образа и не тратит ~40с на go mod download.
   deps:
     runs-on: ubuntu-latest
     container:
-      image: node:26-bookworm
+      image: alpine:3.25
     outputs:
       image: ${{ steps.meta.outputs.image }}
     env:
       SERVER: ${{ github.server_url }}
       TOKEN: ${{ secrets.DEPLOY_TOKEN }}
     steps:
+      - name: Install git and Node.js (checkout action) and curl (registry check)
+        run: apk add --no-cache git nodejs curl
+
       - uses: https://data.forgejo.org/actions/checkout@v4
 
       - name: Compute deps hash and check registry for existing tag
@@ -136,7 +135,7 @@ jobs:
           set -eu
           hash=$(cat go.mod go.sum third_party/fb2cng/go.mod Dockerfile.deps | sha256sum | cut -c1-12)
           registry="${SERVER#*://}"; registry="${registry%/}"
-          owner="${REPO%%/*}"; owner="${owner,,}"
+          owner=$(printf '%s' "${REPO%%/*}" | tr '[:upper:]' '[:lower:]')
           token="${TOKEN:-$GITHUB_TOKEN}"
           code=$(curl -s -o /dev/null -w '%{http_code}' \
             -u "$owner:$token" \
@@ -151,25 +150,18 @@ jobs:
         if: steps.meta.outputs.exists != 'true'
         run: |
           set -eu
+          apk add --no-cache iproute2 docker-cli docker-cli-buildx
           image="${{ steps.meta.outputs.image }}"
           registry="${SERVER#*://}"; registry="${registry%/}"
-          owner="${REPO%%/*}"; owner="${owner,,}"
+          owner=$(printf '%s' "${REPO%%/*}" | tr '[:upper:]' '[:lower:]')
           token="${TOKEN:-$GITHUB_TOKEN}"
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg iproute2
-          install -m 0755 -d /etc/apt/keyrings
-          curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
-          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc]" \
-            "https://download.docker.com/linux/debian bookworm stable" > /etc/apt/sources.list.d/docker.list
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends docker-ce-cli docker-buildx-plugin
           gw="$(ip route show default | awk '{print $3; exit}')"
           [ -n "$gw" ] || { echo "no default gateway detected"; exit 1; }
           export DOCKER_HOST="tcp://${gw}:2375"
           docker info > /dev/null || { echo "cannot reach docker daemon at $DOCKER_HOST"; exit 1; }
           mkdir -p ~/.docker
           printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry" \
-            "$(printf '%s:%s' "$owner" "$token" | base64 -w0)" > ~/.docker/config.json
+            "$(printf '%s:%s' "$owner" "$token" | base64 | tr -d '\n')" > ~/.docker/config.json
           docker build \
             -f Dockerfile.deps \
             --build-arg "GOPROXY=$GOPROXY" \
@@ -177,13 +169,15 @@ jobs:
             .
           docker push "$image"
 
-  # Единственный раннер — amd64; многоразрядная сборка под эмуляцией отброшена,
-  # как и в GitHub-версии, но без манифеста: тег latest указывает на amd64-образ.
+  # Сборка и публикация образа gosopds для тега. BuildKit на dind-демоне;
+  # стадия build стартует с deps-образа из реестра (DEPS_IMAGE), ARG VERSION
+  # уходит только в слой go build, GOCACHE переживает сборки через cache mount.
+  # Единственный раннер — amd64; без манифеста: тег latest указывает на amd64-образ.
   docker:
     needs: [test, deps]
     runs-on: ubuntu-latest
     container:
-      image: node:26-bookworm
+      image: alpine:3.25
     env:
       TAG: ${{ github.ref_name }}
       SHA: ${{ github.sha }}
@@ -191,26 +185,16 @@ jobs:
       TOKEN: ${{ secrets.DEPLOY_TOKEN }}
       DEPS_IMAGE: ${{ needs.deps.outputs.image }}
     steps:
-      - uses: https://data.forgejo.org/actions/checkout@v4
+      - name: Install git, Node.js (checkout action), curl, iproute2, docker CLI + buildx
+        run: apk add --no-cache git nodejs curl iproute2 docker-cli docker-cli-buildx
 
-      - name: Install Docker CLI + buildx plugin
-        run: |
-          set -eu
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg iproute2
-          install -m 0755 -d /etc/apt/keyrings
-          curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
-          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc]" \
-            "https://download.docker.com/linux/debian bookworm stable" > /etc/apt/sources.list.d/docker.list
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends docker-ce-cli docker-buildx-plugin
-          docker --version
+      - uses: https://data.forgejo.org/actions/checkout@v4
 
       - name: Build image (BuildKit, deps from registry) and push
         run: |
           set -eu
           registry="${SERVER#*://}"; registry="${registry%/}"
-          owner="${REPO%%/*}"; owner="${owner,,}"
+          owner=$(printf '%s' "${REPO%%/*}" | tr '[:upper:]' '[:lower:]')
           image="$registry/$owner/gosopds"
           version="${TAG#v}"
           token="${TOKEN:-$GITHUB_TOKEN}"
@@ -221,7 +205,7 @@ jobs:
           docker info > /dev/null || { echo "cannot reach docker daemon at $DOCKER_HOST"; exit 1; }
           mkdir -p ~/.docker
           printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry" \
-            "$(printf '%s:%s' "$owner" "$token" | base64 -w0)" > ~/.docker/config.json
+            "$(printf '%s:%s' "$owner" "$token" | base64 | tr -d '\n')" > ~/.docker/config.json
           docker build \
             --build-arg "VERSION=$TAG" \
             --build-arg "GOPROXY=$GOPROXY" \
