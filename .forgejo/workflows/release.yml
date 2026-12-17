@@ -22,17 +22,18 @@ jobs:
     container:
       image: golang:1.27-alpine
     steps:
-      - name: Install git, Node.js and npm (checkout action + SPA build)
+      - name: Prerequisites - git (checkout), nodejs + npm (SPA build for go:embed)
         run: apk add --no-cache git nodejs npm
 
-      - uses: https://data.forgejo.org/actions/checkout@v4
+      - name: Checkout source
+        uses: https://data.forgejo.org/actions/checkout@v4
 
-      - name: Build SPA assets (npm ci + build)
+      - name: Build SPA (npm ci + vite build) into internal/web/dist - input for go:embed
         run: |
           npm ci --prefix web
           npm run build --prefix web
 
-      - name: Check formatting (gofmt)
+      - name: Gate gofmt -l over cmd/internal/tools (fail on unformatted files)
         run: |
           out=$(gofmt -l ./cmd ./internal ./tools)
           if [ -n "$out" ]; then
@@ -41,80 +42,20 @@ jobs:
             exit 1
           fi
 
-      - name: Static analysis (go vet)
+      - name: Gate go vet ./... (static analysis)
         run: go vet ./...
 
-      - name: Run unit tests (go test)
+      - name: Gate go test ./... (unit tests; red here stops release and docker)
         run: go test ./...
-
-  # Публикация релиза: кросс-компиляция бинарников (linux amd64/arm64/armv7)
-  # и создание релиза в Forgejo с загрузкой ассетов. Бинарники и релиз в одном
-  # джобе: между джобами нет хранилища артефактов, а кросс-компиляция трёх
-  # архитектур занимает единицы секунд.
-  release:
-    needs: test
-    runs-on: ubuntu-latest
-    container:
-      image: golang:1.27-alpine
-    env:
-      TAG: ${{ github.ref_name }}
-      SERVER: ${{ github.server_url }}
-      TOKEN: ${{ secrets.DEPLOY_TOKEN }}
-    steps:
-      - name: Install git, Node.js, npm and curl (checkout + SPA build + release API)
-        run: apk add --no-cache git nodejs npm curl
-
-      - uses: https://data.forgejo.org/actions/checkout@v4
-
-      - name: Build SPA assets (npm ci + build)
-        run: |
-          npm ci --prefix web
-          npm run build --prefix web
-
-      - name: Cross-compile Go binaries (linux amd64/arm64/armv7)
-        run: |
-          set -eu
-          version="${TAG#v}"
-          for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
-              -ldflags "-s -w -X gosopds/internal/version.Value=$version" \
-              -o "dist/gosopds-linux-$arch" ./cmd/gosopds
-          done
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath \
-            -ldflags "-s -w -X gosopds/internal/version.Value=$version" \
-            -o dist/gosopds-linux-armv7 ./cmd/gosopds
-          (cd dist && for f in gosopds-linux-*; do tar -czf "$f.tar.gz" "$f"; done)
-          (cd dist && sha256sum gosopds-linux-*.tar.gz > sha256sums.txt)
-
-      - name: Create Forgejo release and upload binaries
-        run: |
-          set -eu
-          token="${TOKEN:-$GITHUB_TOKEN}"
-          api="${SERVER%/}/api/v1"
-          owner="${REPO%%/*}"
-          repo="${REPO##*/}"
-          id=$(curl -fsS -X POST "$api/repos/$owner/$repo/releases" \
-            -H "Authorization: token $token" \
-            -H "Content-Type: application/json" \
-            -d "{\"tag_name\": \"$TAG\", \"name\": \"$TAG\"}" \
-            | grep -oE '"id":[0-9]+' | head -n1 | cut -d: -f2)
-          if [ -z "$id" ]; then
-            echo "release creation failed" >&2
-            exit 1
-          fi
-          for f in dist/gosopds-linux-*.tar.gz dist/sha256sums.txt; do
-            curl -fsS -X POST "$api/repos/$owner/$repo/releases/$id/assets" \
-              -H "Authorization: token $token" \
-              -F "attachment=@$f"
-          done
-          echo "release created: ${SERVER%/}/$owner/$repo/releases/tag/$TAG"
 
   # Пропечённый образ Go-зависимостей (Dockerfile.deps) для стадии build.
   # Тег = deps-<хеш>: зависит только от go.mod / go.sum /
   # third_party/fb2cng/go.mod / Dockerfile.deps. Если тег уже есть в реестре,
   # шаг сборки пропускается (if); иначе образ собирается и пушится в реестр.
   # Docker-джоба стартует с FROM этого образа и не тратит ~40с на go mod download.
+  # needs: test — без зелёных тестов deps-образ не собираем.
   deps:
+    needs: test
     runs-on: ubuntu-latest
     container:
       image: alpine:3.25
@@ -124,12 +65,13 @@ jobs:
       SERVER: ${{ github.server_url }}
       TOKEN: ${{ secrets.DEPLOY_TOKEN }}
     steps:
-      - name: Install git, Node.js (checkout action) and curl (registry check)
+      - name: Prerequisites - git (checkout), nodejs, curl (registry manifest probe)
         run: apk add --no-cache git nodejs curl
 
-      - uses: https://data.forgejo.org/actions/checkout@v4
+      - name: Checkout source
+        uses: https://data.forgejo.org/actions/checkout@v4
 
-      - name: Compute deps hash and check registry for existing tag
+      - name: Compute deps-<hash> tag from go.mod/go.sum/third_party/fb2cng/go.mod/Dockerfile.deps and probe the registry for it
         id: meta
         run: |
           set -eu
@@ -146,7 +88,7 @@ jobs:
             echo "exists=$([ "$code" = "200" ] && echo true || echo false)"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Build and push deps image (skipped when tag exists)
+      - name: Build and push gosopds-deps:deps-<hash> on dind (skipped when the tag already exists)
         if: steps.meta.outputs.exists != 'true'
         run: |
           set -eu
@@ -169,6 +111,69 @@ jobs:
             .
           docker push "$image"
 
+  # Публикация релиза: кросс-компиляция бинарников (linux amd64/arm64/armv7)
+  # и создание релиза в Forgejo с загрузкой ассетов. Бинарники и релиз в одном
+  # джобе: между джобами нет хранилища артефактов, а кросс-компиляция трёх
+  # архитектур занимает единицы секунд.
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    container:
+      image: golang:1.27-alpine
+    env:
+      TAG: ${{ github.ref_name }}
+      SERVER: ${{ github.server_url }}
+      TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+    steps:
+      - name: Prerequisites - git, nodejs + npm (SPA), curl (Forgejo release API)
+        run: apk add --no-cache git nodejs npm curl
+
+      - name: Checkout source at tag
+        uses: https://data.forgejo.org/actions/checkout@v4
+
+      - name: Build SPA (npm ci + vite build) into internal/web/dist - input for go:embed
+        run: |
+          npm ci --prefix web
+          npm run build --prefix web
+
+      - name: Cross-compile static linux binaries (amd64, arm64, armv7/GOARM=7) + tar.gz + sha256sums.txt
+        run: |
+          set -eu
+          version="${TAG#v}"
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+              -ldflags "-s -w -X gosopds/internal/version.Value=$version" \
+              -o "dist/gosopds-linux-$arch" ./cmd/gosopds
+          done
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath \
+            -ldflags "-s -w -X gosopds/internal/version.Value=$version" \
+            -o dist/gosopds-linux-armv7 ./cmd/gosopds
+          (cd dist && for f in gosopds-linux-*; do tar -czf "$f.tar.gz" "$f"; done)
+          (cd dist && sha256sum gosopds-linux-*.tar.gz > sha256sums.txt)
+
+      - name: Create Forgejo release for the tag and upload binary assets (fails with 409 if the release already exists)
+        run: |
+          set -eu
+          token="${TOKEN:-$GITHUB_TOKEN}"
+          api="${SERVER%/}/api/v1"
+          owner="${REPO%%/*}"
+          repo="${REPO##*/}"
+          id=$(curl -fsS -X POST "$api/repos/$owner/$repo/releases" \
+            -H "Authorization: token $token" \
+            -H "Content-Type: application/json" \
+            -d "{\"tag_name\": \"$TAG\", \"name\": \"$TAG\"}" \
+            | grep -oE '"id":[0-9]+' | head -n1 | cut -d: -f2)
+          if [ -z "$id" ]; then
+            echo "release creation failed" >&2
+            exit 1
+          fi
+          for f in dist/gosopds-linux-*.tar.gz dist/sha256sums.txt; do
+            curl -fsS -X POST "$api/repos/$owner/$repo/releases/$id/assets" \
+              -H "Authorization: token $token" \
+              -F "attachment=@$f"
+          done
+          echo "release created: ${SERVER%/}/$owner/$repo/releases/tag/$TAG"
+
   # Сборка и публикация образа gosopds для тега. BuildKit на dind-демоне;
   # стадия build стартует с deps-образа из реестра (DEPS_IMAGE), ARG VERSION
   # уходит только в слой go build, GOCACHE переживает сборки через cache mount.
@@ -185,12 +190,13 @@ jobs:
       TOKEN: ${{ secrets.DEPLOY_TOKEN }}
       DEPS_IMAGE: ${{ needs.deps.outputs.image }}
     steps:
-      - name: Install git, Node.js (checkout action), curl, iproute2, docker CLI + buildx
+      - name: Prerequisites - git, nodejs, curl, iproute2 (dind gateway), docker-cli + buildx
         run: apk add --no-cache git nodejs curl iproute2 docker-cli docker-cli-buildx
 
-      - uses: https://data.forgejo.org/actions/checkout@v4
+      - name: Checkout source at tag
+        uses: https://data.forgejo.org/actions/checkout@v4
 
-      - name: Build image (BuildKit, deps from registry) and push
+      - name: BuildKit build FROM gosopds-deps:deps-<hash>; tag and push <ver>, <ver>-amd64 and latest
         run: |
           set -eu
           registry="${SERVER#*://}"; registry="${registry%/}"
