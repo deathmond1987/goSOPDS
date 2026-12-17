@@ -15,15 +15,15 @@ env:
 jobs:
   # Проверка тега: сборка SPA (она нужна для go:embed в internal/web/dist),
   # gofmt, go vet, go test. Ничего не публикует; от него зависят release
-  # и docker. Контейнер golang:1.27-alpine: nodejs 26 и git через apk
+  # и docker. Контейнер golang:1.27-alpine: nodejs 26 + npm и git через apk
   # ставятся за секунды; на debian apt+nodesource занимали ~2.5 минуты.
   test:
     runs-on: ubuntu-latest
     container:
       image: golang:1.27-alpine
     steps:
-      - name: Install git and Node.js (checkout action + SPA build)
-        run: apk add --no-cache git nodejs
+      - name: Install git, Node.js and npm (checkout action + SPA build)
+        run: apk add --no-cache git nodejs npm
 
       - uses: https://data.forgejo.org/actions/checkout@v4
 
@@ -61,8 +61,8 @@ jobs:
       SERVER: ${{ github.server_url }}
       TOKEN: ${{ secrets.DEPLOY_TOKEN }}
     steps:
-      - name: Install git and Node.js (checkout action + SPA build)
-        run: apk add --no-cache git nodejs
+      - name: Install git, Node.js and npm (checkout action + SPA build)
+        run: apk add --no-cache git nodejs npm
 
       - uses: https://data.forgejo.org/actions/checkout@v4
 
@@ -124,7 +124,7 @@ jobs:
       SERVER: ${{ github.server_url }}
       TOKEN: ${{ secrets.DEPLOY_TOKEN }}
     steps:
-      - name: Install git and Node.js (checkout action) and curl (registry check)
+      - name: Install git, Node.js (checkout action) and curl (registry check)
         run: apk add --no-cache git nodejs curl
 
       - uses: https://data.forgejo.org/actions/checkout@v4

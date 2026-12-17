@@ -16,15 +16,15 @@ jobs:
   # Проверки main при каждом пуше: сборка SPA (она нужна для go:embed
   # в internal/web/dist), gofmt, go vet, go test. Образы здесь не
   # собираются — образы собирает только release.yml по тегам v*.
-  # Контейнер golang:1.27-alpine: nodejs 26 и git ставятся через apk
+  # Контейнер golang:1.27-alpine: nodejs 26 + npm и git ставятся через apk
   # за секунды; на debian apt+nodesource занимали ~2.5 минуты.
   test:
     runs-on: ubuntu-latest
     container:
       image: golang:1.27-alpine
     steps:
-      - name: Install git and Node.js (checkout action + SPA build)
-        run: apk add --no-cache git nodejs
+      - name: Install git, Node.js and npm (checkout action + SPA build)
+        run: apk add --no-cache git nodejs npm
 
       - uses: https://data.forgejo.org/actions/checkout@v4
 
