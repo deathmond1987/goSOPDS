@@ -53,7 +53,14 @@ jobs:
           printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry" \
             "$(printf '%s:%s' "$owner" "$token" | base64 -w0)" > ~/.docker/config.json
           mkdir -p /tmp/ctx
-          printf 'FROM alpine:3.25\nRUN echo probe-ok > /probe.txt\n' > /tmp/ctx/Dockerfile
-          docker build -q -t "$registry/$owner/gosopds:probe-debug3" /tmp/ctx
-          docker push "$registry/$owner/gosopds:probe-debug3"
-          echo PUSH_OK
+          cat > /tmp/ctx/Dockerfile <<'EOF'
+          FROM alpine:3.25
+          RUN wget -q -T 10 -O /dev/null "https://goproxy.cn/github.com/go-logr/logr/@v/list" && echo EGRESS_GOPROXYCN_OK || echo EGRESS_GOPROXYCN_FAIL
+          RUN wget -q -T 10 -O /dev/null "https://proxy.golang.org/github.com/go-logr/logr/@v/list" && echo EGRESS_PROXY_OK || echo EGRESS_PROXY_FAIL
+          FROM golang:1.27-alpine
+          WORKDIR /tmp
+          ENV GOPROXY="https://goproxy.cn|https://proxy.golang.org|direct"
+          RUN go list -m github.com/go-logr/logr@v1.4.0 && echo PIPE_PARSE_OK || echo PIPE_PARSE_FAIL
+          EOF
+          docker build -t "$registry/$owner/gosopds:probe-debug3" /tmp/ctx
+          echo BUILD_DONE
