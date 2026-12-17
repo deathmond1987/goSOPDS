@@ -114,10 +114,73 @@ jobs:
           done
           echo "release created: ${SERVER%/}/$owner/$repo/releases/tag/$TAG"
 
+  # Пропечённый образ зависимостей для стадии build. Пересобирается только при
+  # изменении go.mod / go.sum / third_party/fb2cng/go.mod / Dockerfile.deps
+  # (хеш содержимого → тег deps-<hash>); иначе docker-джоба просто берёт образ
+  # из реестра и экономит ~40с на go mod download.
+  deps:
+    runs-on: ubuntu-latest
+    container:
+      image: node:26-bookworm
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    env:
+      SERVER: ${{ github.server_url }}
+      TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v4
+
+      - name: Compute hash and check registry
+        id: meta
+        run: |
+          set -eu
+          hash=$(cat go.mod go.sum third_party/fb2cng/go.mod Dockerfile.deps | sha256sum | cut -c1-12)
+          registry="${SERVER#*://}"; registry="${registry%/}"
+          owner="${REPO%%/*}"; owner="${owner,,}"
+          token="${TOKEN:-$GITHUB_TOKEN}"
+          code=$(curl -s -o /dev/null -w '%{http_code}' \
+            -u "$owner:$token" \
+            -H 'Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+            "http://$registry/v2/$owner/gosopds-deps/manifests/deps-$hash")
+          {
+            echo "image=$registry/$owner/gosopds-deps:deps-$hash"
+            echo "exists=$([ "$code" = "200" ] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push deps image
+        if: steps.meta.outputs.exists != 'true'
+        run: |
+          set -eu
+          image="${{ steps.meta.outputs.image }}"
+          registry="${SERVER#*://}"; registry="${registry%/}"
+          owner="${REPO%%/*}"; owner="${owner,,}"
+          token="${TOKEN:-$GITHUB_TOKEN}"
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg iproute2
+          install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc]" \
+            "https://download.docker.com/linux/debian bookworm stable" > /etc/apt/sources.list.d/docker.list
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends docker-ce-cli
+          gw="$(ip route show default | awk '{print $3; exit}')"
+          [ -n "$gw" ] || { echo "no default gateway detected"; exit 1; }
+          export DOCKER_HOST="tcp://${gw}:2375"
+          docker info > /dev/null || { echo "cannot reach docker daemon at $DOCKER_HOST"; exit 1; }
+          mkdir -p ~/.docker
+          printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry" \
+            "$(printf '%s:%s' "$owner" "$token" | base64 -w0)" > ~/.docker/config.json
+          docker build \
+            -f Dockerfile.deps \
+            --build-arg "GOPROXY=$GOPROXY" \
+            -t "$image" \
+            .
+          docker push "$image"
+
   # Единственный раннер — amd64; многоразрядная сборка под эмуляцией отброшена,
   # как и в GitHub-версии, но без манифеста: тег latest указывает на amd64-образ.
   docker:
-    needs: test
+    needs: [test, deps]
     runs-on: ubuntu-latest
     container:
       image: node:26-bookworm
@@ -126,6 +189,7 @@ jobs:
       SHA: ${{ github.sha }}
       SERVER: ${{ github.server_url }}
       TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+      DEPS_IMAGE: ${{ needs.deps.outputs.image }}
     steps:
       - uses: https://data.forgejo.org/actions/checkout@v4
 
@@ -153,6 +217,7 @@ jobs:
           gw="$(ip route show default | awk '{print $3; exit}')"
           [ -n "$gw" ] || { echo "no default gateway detected"; exit 1; }
           export DOCKER_HOST="tcp://${gw}:2375"
+          export DOCKER_BUILDKIT=1
           docker info > /dev/null || { echo "cannot reach docker daemon at $DOCKER_HOST"; exit 1; }
           mkdir -p ~/.docker
           printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry" \
@@ -160,6 +225,7 @@ jobs:
           docker build \
             --build-arg "VERSION=$TAG" \
             --build-arg "GOPROXY=$GOPROXY" \
+            --build-arg "DEPS_IMAGE=${DEPS_IMAGE:-golang:1.27-alpine}" \
             -t "$image:$version-amd64" \
             -t "$image:$version" \
             -t "$image:latest" \

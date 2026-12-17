@@ -1,0 +1,15 @@
+# Pre-bakes Go module dependencies for the build stage of Dockerfile.
+# Built by CI (deps job) only when go.mod / go.sum / third_party/fb2cng/go.mod /
+# this file change; the build stage then starts FROM this image instead of
+# re-running `go mod download` on every release.
+FROM golang:1.27-alpine
+
+ARG GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
+
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY third_party/fb2cng/go.mod ./third_party/fb2cng/
+RUN go mod download
+
+CMD ["sh"]
