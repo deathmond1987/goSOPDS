@@ -112,7 +112,7 @@ jobs:
               -H "Authorization: token $token" \
               -F "attachment=@$f"
           done
-          echo "release created: $SERVER$owner/$repo/releases/tag/$TAG"
+          echo "release created: ${SERVER%/}/$owner/$repo/releases/tag/$TAG"
 
   # Единственный раннер — amd64; многоразрядная сборка под эмуляцией отброшена,
   # как и в GitHub-версии, но без манифеста: тег latest указывает на amd64-образ.
@@ -163,7 +163,7 @@ jobs:
             -t "$image:$version-amd64" \
             -t "$image:$version" \
             -t "$image:latest" \
-            --label "org.opencontainers.image.source=$SERVER$REPO" \
+            --label "org.opencontainers.image.source=${SERVER%/}/$REPO" \
             --label "org.opencontainers.image.revision=$SHA" \
             --label "org.opencontainers.image.version=$version" \
             .

@@ -168,7 +168,7 @@ jobs:
             -t "$MOVING" \
             --build-arg "VERSION=$VERSION" \
             --build-arg "GOPROXY=$GOPROXY" \
-            --label "org.opencontainers.image.source=$SERVER$REPO" \
+            --label "org.opencontainers.image.source=${SERVER%/}/$REPO" \
             --label "org.opencontainers.image.revision=$SHA" \
             --label "org.opencontainers.image.version=$VERSION" \
             .
