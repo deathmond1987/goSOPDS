@@ -55,7 +55,7 @@ jobs:
           mkdir -p /tmp/ctx
           cat > /tmp/ctx/Dockerfile <<'EOF'
           FROM alpine:3.25
-          RUN echo cachebust-egress5
+          RUN echo cachebust-egress6
           RUN cat /etc/resolv.conf
           RUN ip route 2>/dev/null || echo no-ip-route
           RUN wget -q -T 5 --no-check-certificate -O /dev/null https://1.1.1.1/ && echo IP_NAT_OK || echo IP_NAT_FAIL
