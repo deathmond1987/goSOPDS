@@ -61,8 +61,8 @@ jobs:
       SERVER: ${{ github.server_url }}
       TOKEN: ${{ secrets.DEPLOY_TOKEN }}
     steps:
-      - name: Install git, Node.js and npm (checkout action + SPA build)
-        run: apk add --no-cache git nodejs npm
+      - name: Install git, Node.js, npm and curl (checkout + SPA build + release API)
+        run: apk add --no-cache git nodejs npm curl
 
       - uses: https://data.forgejo.org/actions/checkout@v4
 
