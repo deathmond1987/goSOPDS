@@ -63,7 +63,7 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     container:
-      image: golang:1.27-bookworm
+      image: node:26-bookworm
     outputs:
       slug: ${{ steps.meta.outputs.slug }}
       version: ${{ steps.meta.outputs.version }}
