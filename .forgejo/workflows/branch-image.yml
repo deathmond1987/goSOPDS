@@ -28,7 +28,7 @@ jobs:
     container:
       image: golang:1.27-bookworm
     steps:
-      - name: Setup Node.js
+      - name: Install Node.js for SPA build
         run: |
           set -eu
           apt-get update -qq
@@ -38,12 +38,12 @@ jobs:
 
       - uses: https://data.forgejo.org/actions/checkout@v4
 
-      - name: Build SPA
+      - name: Build SPA assets (npm ci + build)
         run: |
           npm ci --prefix web
           npm run build --prefix web
 
-      - name: gofmt
+      - name: Check formatting (gofmt)
         run: |
           out=$(gofmt -l ./cmd ./internal ./tools)
           if [ -n "$out" ]; then
@@ -52,10 +52,10 @@ jobs:
             exit 1
           fi
 
-      - name: go vet
+      - name: Static analysis (go vet)
         run: go vet ./...
 
-      - name: go test
+      - name: Run unit tests (go test)
         run: go test ./...
 
   # Теги, версия и адрес образа считаются один раз и расшариваются дальше
@@ -76,7 +76,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Compute tags, version and image
+      - name: Compute image tags, version and registry paths
         id: meta
         env:
           EVENT: ${{ github.event_name }}
@@ -133,7 +133,7 @@ jobs:
     steps:
       - uses: https://data.forgejo.org/actions/checkout@v4
 
-      - name: Compute hash and check registry
+      - name: Compute deps hash and check registry for existing tag
         id: meta
         run: |
           set -eu
@@ -150,7 +150,7 @@ jobs:
             echo "exists=$([ "$code" = "200" ] && echo true || echo false)"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Build and push deps image
+      - name: Build and push deps image (skipped when tag exists)
         if: steps.meta.outputs.exists != 'true'
         run: |
           set -eu
@@ -195,7 +195,7 @@ jobs:
     steps:
       - uses: https://data.forgejo.org/actions/checkout@v4
 
-      - name: Setup Docker CLI
+      - name: Install Docker CLI + buildx plugin
         run: |
           set -eu
           apt-get update -qq
@@ -208,7 +208,7 @@ jobs:
           apt-get install -y -qq --no-install-recommends docker-ce-cli docker-buildx-plugin
           docker --version
 
-      - name: Build
+      - name: Build image (BuildKit, deps from registry) and push when enabled
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           IMAGE: ${{ needs.plan.outputs.image }}
@@ -257,7 +257,7 @@ jobs:
       PUSH: ${{ needs.plan.outputs.push }}
       PINNED: ${{ needs.plan.outputs.pinned }}
     steps:
-      - name: Summary
+      - name: Write job summary with pull and run instructions
         run: |
           set -eu
           {
