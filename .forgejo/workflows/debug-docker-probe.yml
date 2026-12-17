@@ -47,7 +47,7 @@ jobs:
           gw="$(ip route show default | awk '{print $3; exit}')"
           echo "== gateway: $gw"
           export DOCKER_HOST="tcp://${gw}:2375"
-          docker info 2>&1 | head -4
+          docker info > /dev/null 2>&1 || echo "docker info failed"
           token="${TOKEN:-$GITHUB_TOKEN}"
           mkdir -p ~/.docker
           printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry" \
