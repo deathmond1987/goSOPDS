@@ -50,6 +50,18 @@ CGO_ENABLED=0 go build -o gosopds ./cmd/gosopds
 
 `docker build` собирает SPA и встраивает её в бинарь автоматически.
 
+### Кеш Go-зависимостей в CI
+
+Джоба `deps` forgejo-воркфлоу релиза собирает образ `gosopds-deps:deps-<hash>`
+(`golang:1.27-alpine` с прогретым модульным кэшем от `go mod download`). Хеш —
+sha256 (12 hex) от `go.mod`, `go.sum`, `third_party/fb2cng/go.mod` и
+`Dockerfile.deps`; если тег уже есть в реестре, сборка пропускается. Стадия
+`build` в `Dockerfile` стартует с этого образа через `--build-arg DEPS_IMAGE`
+(дефолт `golang:1.27-alpine` — фолбэк для GitHub-зеркала и локальных сборок),
+поэтому релизный docker-джоб не тратит ~40 с на повторный `go mod download`.
+На содержимое бинарника кеш не влияет: `go build` верифицирует модули по
+`go.sum`, а слои `docker build` кешируются по содержимому.
+
 ## Образ и бинарники
 
 При пуше тега `v*` GitHub Actions прогоняет тесты и публикует:
