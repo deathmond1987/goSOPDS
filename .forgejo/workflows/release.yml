@@ -177,7 +177,9 @@ jobs:
   # Сборка и публикация образа gosopds для тега. BuildKit на dind-демоне;
   # стадия build стартует с deps-образа из реестра (DEPS_IMAGE), ARG VERSION
   # уходит только в слой go build, GOCACHE переживает сборки через cache mount.
-  # Единственный раннер — amd64; без манифеста: тег latest указывает на amd64-образ.
+  # Единственный раннер — amd64; без манифеста: тег latest указывает на amd64-образ;
+  # latest сдвигается только стабильными релизами — rc/beta-тегам (версия с
+  # дефисом) достаются лишь точечные теги, чтобы latest не указывал на пре-релиз.
   docker:
     needs: [test, deps]
     runs-on: ubuntu-latest
@@ -196,13 +198,16 @@ jobs:
       - name: Checkout source at tag
         uses: https://data.forgejo.org/actions/checkout@v4
 
-      - name: BuildKit build FROM gosopds-deps:deps-<hash>; tag and push <ver>, <ver>-amd64 and latest
+      - name: BuildKit build FROM gosopds-deps:deps-<hash>; tag and push <ver>, <ver>-amd64, latest (stable only)
         run: |
           set -eu
           registry="${SERVER#*://}"; registry="${registry%/}"
           owner=$(printf '%s' "${REPO%%/*}" | tr '[:upper:]' '[:lower:]')
           image="$registry/$owner/gosopds"
           version="${TAG#v}"
+          # версия с дефисом (rc/beta) = пре-релиз, latest не сдвигаем
+          stable=1
+          case "$version" in *-*) stable=0 ;; esac
           token="${TOKEN:-$GITHUB_TOKEN}"
           gw="$(ip route show default | awk '{print $3; exit}')"
           [ -n "$gw" ] || { echo "no default gateway detected"; exit 1; }
@@ -212,17 +217,18 @@ jobs:
           mkdir -p ~/.docker
           printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry" \
             "$(printf '%s:%s' "$owner" "$token" | base64 | tr -d '\n')" > ~/.docker/config.json
+          set -- -t "$image:$version-amd64" -t "$image:$version"
+          if [ "$stable" = 1 ]; then set -- "$@" -t "$image:latest"; fi
           docker build \
             --build-arg "VERSION=$TAG" \
             --build-arg "GOPROXY=$GOPROXY" \
             --build-arg "DEPS_IMAGE=${DEPS_IMAGE:-golang:1.27-alpine}" \
-            -t "$image:$version-amd64" \
-            -t "$image:$version" \
-            -t "$image:latest" \
+            "$@" \
             --label "org.opencontainers.image.source=${SERVER%/}/$REPO" \
             --label "org.opencontainers.image.revision=$SHA" \
             --label "org.opencontainers.image.version=$version" \
             .
-          for t in "$version-amd64" "$version" latest; do
+          for t in "$version-amd64" "$version"; do
             docker push "$image:$t"
           done
+          if [ "$stable" = 1 ]; then docker push "$image:latest"; fi
