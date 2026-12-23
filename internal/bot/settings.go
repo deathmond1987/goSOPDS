@@ -17,6 +17,11 @@ const (
 	defaultBooksPerPage     = 10
 	defaultMaxFileSize      = int64(52428800)
 	defaultMaxAnnotation    = 300
+	// Верхний предел booksPerPage и maxSearchResults: размер inline-клавиатуры
+	// остаётся разумным. Telegram принимает тысячи кнопок (эмпирически проверено
+	// до 2000 на локальном и облачном Bot API серверах), но клавиатура такого
+	// размера неудобна на смартфоне.
+	maxListLimit = 50
 )
 
 type botSettings struct {
@@ -140,8 +145,14 @@ func (s botSettings) clampDefaults() botSettings {
 	if s.maxSearchResults <= 0 {
 		s.maxSearchResults = defaultMaxSearchResults
 	}
+	if s.maxSearchResults > maxListLimit {
+		s.maxSearchResults = maxListLimit
+	}
 	if s.booksPerPage <= 0 {
 		s.booksPerPage = defaultBooksPerPage
+	}
+	if s.booksPerPage > maxListLimit {
+		s.booksPerPage = maxListLimit
 	}
 	if s.maxFileSize <= 0 {
 		s.maxFileSize = defaultMaxFileSize
