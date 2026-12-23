@@ -12,8 +12,8 @@ import (
 
 func TestFacetsSkipUnavailableBooks(t *testing.T) {
 	st, cfg := seedStore(t, []seedBook{
-		{1, "Война и мир", "Толстой Л", "fb2", "", 0, "classic", "ru"},
-		{2, "Анна Каренина", "Толстой Л", "fb2", "Толстой", 1, "classic", "ru"},
+		{1, "Война и мир", "Толстой Л", "fb2", "", 0, "classic", "ru", ""},
+		{2, "Анна Каренина", "Толстой Л", "fb2", "Толстой", 1, "classic", "ru", ""},
 	})
 	err := st.Update(func(tx *bolt.Tx) error {
 		b, ok := store.GetBook(tx, 2)

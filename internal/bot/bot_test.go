@@ -142,14 +142,15 @@ func setSetting(t *testing.T, st *store.Store, key, value string) {
 }
 
 type seedBook struct {
-	uid    uint64
-	title  string
-	auth   string
-	ext    string
-	series string
-	serno  int
-	genre  string
-	lang   string
+	uid        uint64
+	title      string
+	auth       string
+	ext        string
+	series     string
+	serno      int
+	genre      string
+	lang       string
+	annotation string
 }
 
 var genreNames = map[string]string{
@@ -159,11 +160,11 @@ var genreNames = map[string]string{
 }
 
 var defaultBooks = []seedBook{
-	{1, "Мастер и Маргарита", "Булгаков М", "fb2", "", 0, "classic", "ru"},
-	{2, "Мастер и Маргарита", "Булгаков М", "fb2", "", 0, "classic", "ru"},
-	{3, "Война и мир", "Толстой Л", "fb2", "", 0, "classic", "ru"},
-	{4, "Harry Potter", "Rowling J", "epub", "Гарри Поттер", 1, "fantasy", "en"},
-	{5, "Марс", "Брэдбери Р", "fb2", "", 0, "scifi", "ru"},
+	{1, "Мастер и Маргарита", "Булгаков М", "fb2", "", 0, "classic", "ru", ""},
+	{2, "Мастер и Маргарита", "Булгаков М", "fb2", "", 0, "classic", "ru", ""},
+	{3, "Война и мир", "Толстой Л", "fb2", "", 0, "classic", "ru", ""},
+	{4, "Harry Potter", "Rowling J", "epub", "Гарри Поттер", 1, "fantasy", "en", ""},
+	{5, "Марс", "Брэдбери Р", "fb2", "", 0, "scifi", "ru", ""},
 }
 
 func seedStore(t *testing.T, books []seedBook) (*store.Store, config.Config) {
@@ -191,6 +192,10 @@ func seedStore(t *testing.T, books []seedBook) (*store.Store, config.Config) {
 	}
 	err = st.Update(func(tx *bolt.Tx) error {
 		for _, sb := range books {
+			ann := sb.annotation
+			if ann == "" {
+				ann = "аннотация " + sb.title
+			}
 			b := store.Book{
 				UID:          sb.uid,
 				Filename:     fmt.Sprintf("book%d.%s", sb.uid, sb.ext),
@@ -198,7 +203,7 @@ func seedStore(t *testing.T, books []seedBook) (*store.Store, config.Config) {
 				Catalog:      "Books",
 				Ext:          sb.ext,
 				Title:        sb.title,
-				Annotation:   "аннотация " + sb.title,
+				Annotation:   ann,
 				Docdate:      "2020-01-01",
 				Lang:         sb.lang,
 				LangCode:     1,
@@ -436,7 +441,7 @@ func TestFormatBookLine(t *testing.T) {
 		Language:        "ru",
 		Annotation:      "<p>аннотация</p>",
 	}
-	line := f.formatBookLine(info, 3, "title", "мастер", map[string]string{"classic": "Русская классика"})
+	line := f.formatBookLine(info, 3, "title", "мастер", map[string]string{"classic": "Русская классика"}, 200)
 	for _, want := range []string{
 		"3. 📖 <b>Мастер и Маргарита</b>",
 		"\n👤 <b>Автор:</b> Булгаков М",
@@ -450,7 +455,7 @@ func TestFormatBookLine(t *testing.T) {
 	if strings.Contains(line, "🌐") {
 		t.Fatalf("language must be hidden for title search:\n%s", line)
 	}
-	authorLine := f.formatBookLine(info, 1, "author", "булгаков", nil)
+	authorLine := f.formatBookLine(info, 1, "author", "булгаков", nil, 200)
 	if strings.Contains(authorLine, "👤") || strings.Contains(authorLine, "2KB") {
 		t.Fatalf("author search must hide author and size:\n%s", authorLine)
 	}
@@ -458,9 +463,19 @@ func TestFormatBookLine(t *testing.T) {
 		t.Fatalf("author search must show language:\n%s", authorLine)
 	}
 	long := bookInfo{Title: "X", Annotation: strings.Repeat("я", 500)}
-	got := f.formatBookLine(long, 1, "title", "", nil)
+	got := f.formatBookLine(long, 1, "title", "", nil, 200)
 	if !strings.Contains(got, strings.Repeat("я", 200)+"...") {
-		t.Fatal("annotation must be truncated to 200 runes")
+		t.Fatal("annotation must be truncated to the given limit")
+	}
+	// Лимит 0 — аннотация полностью опускается (используется для замера базы).
+	noAnn := f.formatBookLine(long, 1, "title", "", nil, 0)
+	if strings.Contains(noAnn, "📝") {
+		t.Fatalf("annotation limit 0 must omit the annotation:\n%s", noAnn)
+	}
+	// Динамический лимит: аннотация режется до заданной длины, а не до 200.
+	dyn := f.formatBookLine(long, 1, "title", "", nil, 50)
+	if !strings.Contains(dyn, strings.Repeat("я", 50)+"...") || strings.Contains(dyn, strings.Repeat("я", 51)) {
+		t.Fatal("annotation must be truncated to the dynamic limit")
 	}
 }
 
@@ -708,9 +723,9 @@ func TestSearchAuthorList(t *testing.T) {
 }
 
 var priorityBooks = []seedBook{
-	{1, "Война и мир", "Толстой Л", "fb2", "Война", 1, "classic", "ru"},
-	{2, "Война и мир. Том 2", "Толстой Л", "fb2", "Война", 2, "classic", "ru"},
-	{3, "Анна Каренина", "Толстой Л", "fb2", "", 0, "classic", "ru"},
+	{1, "Война и мир", "Толстой Л", "fb2", "Война", 1, "classic", "ru", ""},
+	{2, "Война и мир. Том 2", "Толстой Л", "fb2", "Война", 2, "classic", "ru", ""},
+	{3, "Анна Каренина", "Толстой Л", "fb2", "", 0, "classic", "ru", ""},
 }
 
 func TestSearchAllSeriesPriority(t *testing.T) {

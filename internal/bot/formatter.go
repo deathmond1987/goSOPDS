@@ -18,14 +18,16 @@ import (
 )
 
 const (
-	maxMessageLength    = 4000
-	lineAnnotationLimit = 200
-	defaultSeriesPage   = 10
-	hashCacheLimit      = 512
-	hashTTL             = 30 * 24 * time.Hour
-	hashSweepEvery      = 10 * time.Minute
-	queryHashPrefix     = "q:"
-	seriesHashPrefix    = "s:"
+	maxMessageLength = 4000
+	// annotationOverhead — запас кодовых точек на книгу при расчёте лимита
+	// аннотации: префикс «\n📝 » (3) и многоточие «...» при усечении (3).
+	annotationOverhead = 6
+	defaultSeriesPage  = 10
+	hashCacheLimit     = 512
+	hashTTL            = 30 * 24 * time.Hour
+	hashSweepEvery     = 10 * time.Minute
+	queryHashPrefix    = "q:"
+	seriesHashPrefix   = "s:"
 )
 
 var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
@@ -390,6 +392,21 @@ func cutRunes(s string, maxLength int) string {
 	return string(runes[:maxLength-3]) + "..."
 }
 
+var htmlEntitiesReplacer = strings.NewReplacer(
+	"&nbsp;", " ", "&amp;", "&", "&lt;", "<", "&gt;", ">", "&quot;", `"`, "&#39;", "'", "&#039;", "'",
+)
+
+// messageLength оценивает длину сообщения так, как её считает Telegram:
+// после разбора сущностей (HTML-теги удалены, сущности декодированы) и в
+// кодовых точках Unicode (runes). Эмпирически проверено на локальном Bot API
+// сервере: 4096 кодовых точек проходят (включая 4096 эмодзи — вне-BMP,
+// 8192 единиц UTF-16), 4097 — «message is too long». Бюджет
+// maxMessageLength=4000 оставляет запас до реального лимита.
+func messageLength(s string) int {
+	clean := htmlEntitiesReplacer.Replace(htmlTagRe.ReplaceAllString(s, ""))
+	return len([]rune(clean))
+}
+
 func (f *formatter) formatAnnotation(annotation string, maxLength int) string {
 	if annotation == "" {
 		return ""
@@ -399,7 +416,29 @@ func (f *formatter) formatAnnotation(annotation string, maxLength int) string {
 	return cutRunes(clean, maxLength)
 }
 
-func (f *formatter) formatBookLine(book bookInfo, number int, searchType, query string, genreMap map[string]string) string {
+// annotationLimitFor вычисляет максимальную длину аннотации на книгу так,
+// чтобы все книги страницы поместились в maxMessageLength. fixedLen — суммарная
+// длина декораций сообщения (заголовок и футер страницы, если есть), baseLens —
+// длины строк книг без аннотаций. Остаток бюджета делится на книги поровну;
+// на каждую книгу заранее заложено annotationOverhead (префикс и многоточие),
+// поэтому гарантия «все книги влезают» выполняется независимо от реальных
+// длин аннотаций. Если и строки без аннотаций не помещаются — лимит 0
+// (аннотации опускаются), а хвост страницы отрежет отсечка в форматтерах.
+func annotationLimitFor(fixedLen int, baseLens []int) int {
+	if len(baseLens) == 0 {
+		return 0
+	}
+	remaining := maxMessageLength - fixedLen
+	for _, b := range baseLens {
+		remaining -= b + annotationOverhead
+	}
+	if remaining <= 0 {
+		return 0
+	}
+	return remaining / len(baseLens)
+}
+
+func (f *formatter) formatBookLine(book bookInfo, number int, searchType, query string, genreMap map[string]string, annotationLimit int) string {
 	title := book.Title
 	if title == "" {
 		title = book.Name
@@ -454,10 +493,10 @@ func (f *formatter) formatBookLine(book bookInfo, number int, searchType, query 
 	if len(details) > 0 {
 		line.WriteString("\n📋 " + strings.Join(details, " | "))
 	}
-	if annotation != "" {
+	if annotation != "" && annotationLimit > 0 {
 		cleanAnnotation := cleanHTMLTags(annotation)
-		if r := []rune(cleanAnnotation); len(r) > lineAnnotationLimit {
-			cleanAnnotation = string(r[:lineAnnotationLimit]) + "..."
+		if r := []rune(cleanAnnotation); len(r) > annotationLimit {
+			cleanAnnotation = string(r[:annotationLimit]) + "..."
 		}
 		line.WriteString("\n📝 <i>" + escapeHTML(cleanAnnotation) + "</i>")
 	}
@@ -580,17 +619,33 @@ func (f *formatter) formatSearchResults(results []searchResultItem, searchType, 
 		booksToShow := allBooks[startIndex:endIndex]
 
 		message.WriteString(fmt.Sprintf("\n📚 <b>Найденные книги (%d-%d из %d):</b>\n\n", startIndex+1, endIndex, len(allBooks)))
+		headerLen := messageLength(message.String())
+		footerLen := 0
+		if len(allBooks) > booksPerPage {
+			footerLen = messageLength(fmt.Sprintf("\n📄 <b>Страница %d из %d</b>", page+1, (len(allBooks)+booksPerPage-1)/booksPerPage))
+		}
+		// Аннотации подгоняются под бюджет: сначала длины строк без
+		// аннотаций, потом лимит на книгу из остатка бюджета.
+		baseLens := make([]int, len(booksToShow))
+		for i := range booksToShow {
+			baseLens[i] = messageLength(f.formatBookLine(booksToShow[i], startIndex+i+1, searchType, query, genreMap, 0))
+		}
+		annLimit := annotationLimitFor(headerLen+footerLen, baseLens)
+
+		used := headerLen + footerLen
 		for i := range booksToShow {
 			book := booksToShow[i]
 			bookNumber := startIndex + i + 1
-			bookLine := f.formatBookLine(book, bookNumber, searchType, query, genreMap)
-			if message.Len()+len(bookLine) > maxMessageLength {
+			bookLine := f.formatBookLine(book, bookNumber, searchType, query, genreMap, annLimit)
+			lineLen := messageLength(bookLine)
+			if used+lineLen > maxMessageLength {
 				message.WriteString("\n<i>(сообщение обрезано из-за ограничений Telegram)</i>")
 				break
 			}
 			message.WriteString(bookLine)
+			used += lineLen
 		}
-		if len(allBooks) > booksPerPage {
+		if footerLen > 0 {
 			message.WriteString(fmt.Sprintf("\n📄 <b>Страница %d из %d</b>", page+1, (len(allBooks)+booksPerPage-1)/booksPerPage))
 		}
 	} else {
@@ -635,11 +690,32 @@ func (f *formatter) formatSeriesBooks(seriesBooks []bookInfo, seriesName string,
 	var message strings.Builder
 	message.WriteString(fmt.Sprintf("📚 <b>Серия: %s</b>\n", escapeHTML(seriesName)))
 	message.WriteString(fmt.Sprintf("📖 Книги серии (всего %d):\n\n", len(sorted)))
+	headerLen := messageLength(message.String())
+	footerLen := 0
+	if len(sorted) > booksPerPage {
+		footerLen = messageLength(fmt.Sprintf("\n📄 <b>Страница %d из %d</b>", page+1, (len(sorted)+booksPerPage-1)/booksPerPage))
+	}
+	// Аннотации подгоняются под бюджет: сначала длины строк без аннотаций,
+	// потом лимит на книгу из остатка бюджета.
+	baseLens := make([]int, len(booksToShow))
+	for i := range booksToShow {
+		baseLens[i] = messageLength(f.formatBookLine(booksToShow[i], startIndex+i+1, "series", "", genreMap, 0))
+	}
+	annLimit := annotationLimitFor(headerLen+footerLen, baseLens)
+
+	used := headerLen + footerLen
 	for i := range booksToShow {
 		bookNumber := startIndex + i + 1
-		message.WriteString(f.formatBookLine(booksToShow[i], bookNumber, "series", "", genreMap))
+		bookLine := f.formatBookLine(booksToShow[i], bookNumber, "series", "", genreMap, annLimit)
+		lineLen := messageLength(bookLine)
+		if used+lineLen > maxMessageLength {
+			message.WriteString("\n<i>(сообщение обрезано из-за ограничений Telegram)</i>")
+			break
+		}
+		message.WriteString(bookLine)
+		used += lineLen
 	}
-	if len(sorted) > booksPerPage {
+	if footerLen > 0 {
 		message.WriteString(fmt.Sprintf("\n📄 <b>Страница %d из %d</b>", page+1, (len(sorted)+booksPerPage-1)/booksPerPage))
 	}
 	return formattedResult{
@@ -674,6 +750,14 @@ func (f *formatter) createBookButton(book bookInfo, number int) inlineButton {
 func (f *formatter) createInlineKeyboard(results []searchResultItem, page int, query string) [][]inlineButton {
 	var keyboard [][]inlineButton
 	grouped := f.groupResultsByType(results)
+	// Найденные серии — кликабельные: по клике бот показывает книги серии.
+	// Хэш имени регистрируется здесь же, чтобы callback show_series_ разрешил его.
+	for _, s := range grouped.Series {
+		keyboard = append(keyboard, []inlineButton{{
+			Text:         "📚 " + truncateText(s.Series, 30),
+			CallbackData: "show_series_" + f.seriesHash(s.Series),
+		}})
+	}
 	allBooks := f.allBooks(grouped)
 	booksPerPage := f.booksPerPage
 	startIndex, endIndex := pageWindow(len(allBooks), page, booksPerPage)
