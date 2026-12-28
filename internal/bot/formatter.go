@@ -22,12 +22,20 @@ const (
 	// annotationOverhead — запас кодовых точек на книгу при расчёте лимита
 	// аннотации: префикс «\n📝 » (3) и многоточие «...» при усечении (3).
 	annotationOverhead = 6
-	defaultSeriesPage  = 10
-	hashCacheLimit     = 512
-	hashTTL            = 30 * 24 * time.Hour
-	hashSweepEvery     = 10 * time.Minute
-	queryHashPrefix    = "q:"
-	seriesHashPrefix   = "s:"
+	// Ограничения текстовой секции найденных серий в выдаче: имена усечены
+	// до 30 кодовых точек (как на кнопках клавиатуры), печатается не более
+	// 10 серий, остаток сворачивается строкой «…и ещё N» — все серии всё
+	// равно доступны кнопками inline-клавиатуры. Ограничение гарантирует,
+	// что шапка сообщения вместе с секциями серий укладывается в бюджет и
+	// итоговое сообщение не превысит лимит Telegram (4096 кодовых точек).
+	seriesInfoMaxItems  = 10
+	seriesInfoNameLimit = 30
+	defaultSeriesPage   = 10
+	hashCacheLimit      = 512
+	hashTTL             = 30 * 24 * time.Hour
+	hashSweepEvery      = 10 * time.Minute
+	queryHashPrefix     = "q:"
+	seriesHashPrefix    = "s:"
 )
 
 var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
@@ -537,8 +545,12 @@ func (f *formatter) formatSeriesInfo(series []seriesItem) string {
 	}
 	var sb strings.Builder
 	sb.WriteString("📚 <b>Найденные серии:</b>\n")
-	for _, s := range series {
-		name := escapeHTML(s.Series)
+	for i, s := range series {
+		if i == seriesInfoMaxItems {
+			sb.WriteString(fmt.Sprintf("…и ещё %d\n", len(series)-i))
+			break
+		}
+		name := escapeHTML(cutRunes(s.Series, seriesInfoNameLimit))
 		sb.WriteString(fmt.Sprintf("• <b>%s</b> (%d книг)\n", name, s.BookCount))
 	}
 	return sb.String() + "\n"
@@ -571,8 +583,13 @@ func (f *formatter) formatAuthorSeriesInfo(items []seriesItem) string {
 	}
 	var sb strings.Builder
 	sb.WriteString("📚 <b>Серии автора:</b>\n")
-	for _, s := range items {
-		sb.WriteString(fmt.Sprintf("• <b>%s</b> (%d книг)\n", escapeHTML(s.Series), s.BookCount))
+	for i, s := range items {
+		if i == seriesInfoMaxItems {
+			sb.WriteString(fmt.Sprintf("…и ещё %d\n", len(items)-i))
+			break
+		}
+		name := escapeHTML(cutRunes(s.Series, seriesInfoNameLimit))
+		sb.WriteString(fmt.Sprintf("• <b>%s</b> (%d книг)\n", name, s.BookCount))
 	}
 	return sb.String() + "\n"
 }
@@ -639,7 +656,7 @@ func (f *formatter) formatSearchResults(results []searchResultItem, searchType, 
 			bookLine := f.formatBookLine(book, bookNumber, searchType, query, genreMap, annLimit)
 			lineLen := messageLength(bookLine)
 			if used+lineLen > maxMessageLength {
-				message.WriteString("\n<i>(сообщение обрезано из-за ограничений Telegram)</i>")
+				message.WriteString("\n...")
 				break
 			}
 			message.WriteString(bookLine)
@@ -709,7 +726,7 @@ func (f *formatter) formatSeriesBooks(seriesBooks []bookInfo, seriesName string,
 		bookLine := f.formatBookLine(booksToShow[i], bookNumber, "series", "", genreMap, annLimit)
 		lineLen := messageLength(bookLine)
 		if used+lineLen > maxMessageLength {
-			message.WriteString("\n<i>(сообщение обрезано из-за ограничений Telegram)</i>")
+			message.WriteString("\n...")
 			break
 		}
 		message.WriteString(bookLine)

@@ -24,6 +24,18 @@ func mustFitTelegram(t *testing.T, text string) {
 	}
 }
 
+// hasCutoff определяет маркер отсечки хвоста страницы — отдельную строку
+// «...». Многоточия усечённых аннотаций не путаем: они находятся внутри
+// строки книги, а не образуют отдельную строку.
+func hasCutoff(text string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if line == "..." {
+			return true
+		}
+	}
+	return false
+}
+
 // messageLength должен считать так же, как Telegram: теги не учитываются,
 // сущности декодируются, единица измерения — кодовая точка Unicode.
 // Граница 4096 проверена эмпирически на локальном Bot API сервере:
@@ -120,7 +132,7 @@ func TestSearchPageFitsFullPageWithLongAnnotations(t *testing.T) {
 	if n := countBookMarks(res.Text); n != 10 {
 		t.Fatalf("страница должна содержать все 10 книг, получилось %d", n)
 	}
-	if strings.Contains(res.Text, "обрезано") {
+	if hasCutoff(res.Text) {
 		t.Fatal("полная страница с аннотациями по 200 символов должна помещаться в бюджет")
 	}
 	mustFitTelegram(t, res.Text)
@@ -146,7 +158,7 @@ func TestSearchCutoffTriggersOnLongTitles(t *testing.T) {
 	}
 	results := []searchResultItem{{Type: "title", Name: "т", Data: data}}
 	res := f.formatSearchResults(results, "title", "т", 0, nil)
-	if !strings.Contains(res.Text, "обрезано") {
+	if !hasCutoff(res.Text) {
 		t.Fatal("страница из 10 книг с заголовками по 500 символов должна обрезаться")
 	}
 	if n := countBookMarks(res.Text); n == 0 || n >= 10 {
@@ -174,7 +186,7 @@ func TestSearchAnnotationsShrinkToFitHeavyMetadata(t *testing.T) {
 	if n := countBookMarks(res.Text); n != 10 {
 		t.Fatalf("все 10 книг должны поместиться после ужимания аннотаций, получилось %d", n)
 	}
-	if strings.Contains(res.Text, "обрезано") {
+	if hasCutoff(res.Text) {
 		t.Fatal("сообщение не должно обрезаться — аннотации поджимаются под бюджет")
 	}
 	if strings.Contains(res.Text, strings.Repeat("я", 500)) {
@@ -204,7 +216,7 @@ func TestSearchAnnotationsUseFullBudgetSparsePage(t *testing.T) {
 	if n := countBookMarks(res.Text); n != 2 {
 		t.Fatalf("обе книги должны быть на странице, получилось %d", n)
 	}
-	if strings.Contains(res.Text, "обрезано") {
+	if hasCutoff(res.Text) {
 		t.Fatal("разреженная страница не должна обрезаться")
 	}
 	if !strings.Contains(res.Text, strings.Repeat("я", 250)) {
@@ -238,7 +250,7 @@ func TestSeriesPageAnnotationsShrinkToFit(t *testing.T) {
 	if n := countBookMarks(res.Text); n != 10 {
 		t.Fatalf("все 10 книг должны поместиться после ужимания аннотаций, получилось %d:\n%s", n, res.Text)
 	}
-	if strings.Contains(res.Text, "обрезано") {
+	if hasCutoff(res.Text) {
 		t.Fatalf("страница серии не должна обрезаться — аннотации поджимаются под бюджет:\n%s", res.Text)
 	}
 	if strings.Contains(res.Text, strings.Repeat("я", 200)) {
@@ -252,7 +264,7 @@ func TestSeriesPageAnnotationsShrinkToFit(t *testing.T) {
 
 // Если и строки без аннотаций не помещаются в бюджет (заголовки по 500
 // символов), аннотации опускаются полностью, а хвост страницы отсекается
-// с пометкой — сообщение обязано остаться в пределах лимита Telegram.
+// многоточием «...» — сообщение обязано остаться в пределах лимита Telegram.
 func TestSeriesPageLengthGuard(t *testing.T) {
 	f := newFormatter(10, 300, nil)
 	genreMap := map[string]string{"classic": "Русская классика"}
@@ -266,7 +278,7 @@ func TestSeriesPageLengthGuard(t *testing.T) {
 		})
 	}
 	res := f.formatSeriesBooks(huge, "Серия", 0, nil)
-	if !strings.Contains(res.Text, "обрезано") {
+	if !hasCutoff(res.Text) {
 		t.Fatalf("страница серии обязана обрезаться при превышении бюджета:\n%s", res.Text)
 	}
 	if strings.Contains(res.Text, "📝") {
@@ -286,7 +298,7 @@ func TestSeriesPageLengthGuard(t *testing.T) {
 		})
 	}
 	res = f.formatSeriesBooks(short, "Серия", 0, genreMap)
-	if strings.Contains(res.Text, "обрезано") {
+	if hasCutoff(res.Text) {
 		t.Fatal("страница серии с короткими заголовками не должна обрезаться")
 	}
 	if n := countBookMarks(res.Text); n != 10 {
@@ -371,7 +383,7 @@ func TestSearchBudgetAccountsForSeriesSections(t *testing.T) {
 	if !strings.Contains(res.Text, "Страница 1 из 2") {
 		t.Fatal("ожидался футер пагинации")
 	}
-	if strings.Contains(res.Text, "обрезано") {
+	if hasCutoff(res.Text) {
 		t.Fatalf("бюджет учитывает секции серий, отсечка хвоста не нужна:\n%s", res.Text)
 	}
 	// Аннотации по 400 символов не влезли бы целиком — значит лимит
@@ -524,7 +536,7 @@ func TestSearchE2EWithLongAnnotations(t *testing.T) {
 	if n := countBookMarks(first); n != 10 {
 		t.Fatalf("на первой странице должно быть 10 книг, получилось %d:\n%s", n, first)
 	}
-	if strings.Contains(first, "обрезано") {
+	if hasCutoff(first) {
 		t.Fatal("полная страница должна помещаться в лимит")
 	}
 	rows := keyboardRows(t, edits[0])
@@ -599,7 +611,7 @@ func TestSeriesE2EOverflowGuard(t *testing.T) {
 		t.Fatalf("сообщение серии некорректно:\n%s", text)
 	}
 	mustFitTelegram(t, text)
-	if strings.Contains(text, "обрезано") {
+	if hasCutoff(text) {
 		t.Fatal("страница серии не должна обрезаться — аннотации поджимаются под бюджет")
 	}
 	if n := strings.Count(text, "📖 <b>"); n != 10 {
@@ -730,4 +742,83 @@ func TestSearchSeriesButtonsE2E(t *testing.T) {
 		t.Fatalf("клик по кнопке серии не открыл список книг серии:\n%s", seriesText)
 	}
 	mustFitTelegram(t, seriesText)
+}
+
+// Регрессия: секция «Найденные серии» раньше была неограниченной — 50 серий
+// с длинными именами выдавали сообщение длиннее лимита Telegram (4096
+// кодовых точек), которое Telegram отклоняет целиком. Секции серий теперь
+// ограничены: не больше seriesInfoMaxItems строк, имена усечены до
+// seriesInfoNameLimit, остаток свёрнут в «…и ещё N».
+func TestSeriesSectionFitsTelegramLimit(t *testing.T) {
+	f := newFormatter(10, 300, nil)
+	genreMap := map[string]string{"classic": "Русская классика"}
+
+	// 50 серий (потолок maxSearchResults), имена по 149 кодовых точек.
+	var results []searchResultItem
+	for i := 0; i < 50; i++ {
+		name := fmt.Sprintf("%s %02d", strings.Repeat("С", 147), i)
+		results = append(results, searchResultItem{
+			Type: "series",
+			Name: name,
+			Data: []bookInfo{{
+				UID: fmt.Sprintf("%020d", i), Title: "Книга серии " + fmt.Sprintf("%02d", i),
+				Author: "Автор Тестович", Series: name, Genre: "classic", Year: "2020",
+				Size: 204800, Ext: "fb2", Serno: 1,
+				Annotation: strings.Repeat("я", 300),
+			}},
+		})
+	}
+
+	// Секция «Найденные серии» (mixed-выдача).
+	res := f.formatSearchResults(results, "mixed", "проверка", 0, genreMap)
+	mustFitTelegram(t, res.Text)
+	if n := strings.Count(res.Text, "• <b>"); n != seriesInfoMaxItems {
+		t.Fatalf("секция серий должна быть ограничена %d строками, получилось %d", seriesInfoMaxItems, n)
+	}
+	if !strings.Contains(res.Text, "…и ещё 40") {
+		t.Fatalf("ожидалась свёртка остатка серий «…и ещё 40»:\n%s", res.Text)
+	}
+	// В самой секции серий длинное имя усечено (в строках книг полное имя
+	// серии допустимо — они под бюджетом отсечки).
+	section := res.Text
+	if i := strings.Index(res.Text, "Найденные книги"); i >= 0 {
+		section = res.Text[:i]
+	}
+	if strings.Contains(section, strings.Repeat("С", 147)) {
+		t.Fatalf("длинное имя серии не должно печататься целиком в секции серий:\n%s", section)
+	}
+	if !strings.Contains(section, strings.Repeat("С", 27)+"...") {
+		t.Fatalf("имя серии в секции должно быть усечено до %d точек:\n%s", seriesInfoNameLimit, section)
+	}
+	if n := countBookMarks(res.Text); n != 10 {
+		t.Fatalf("ожидалось 10 книг на странице, получилось %d", n)
+	}
+
+	// Секция «Серии автора» (author-выдача, первая страница): серии
+	// собираются из книг, найденных по автору.
+	var authorResults []searchResultItem
+	for i := 0; i < 50; i++ {
+		name := fmt.Sprintf("%s %02d", strings.Repeat("С", 147), i)
+		authorResults = append(authorResults, searchResultItem{
+			Type: "author",
+			Name: fmt.Sprintf("Автор %02d", i),
+			Data: []bookInfo{{
+				UID: fmt.Sprintf("%020d", i), Title: "Книга серии " + fmt.Sprintf("%02d", i),
+				Author: fmt.Sprintf("Автор %02d", i), Series: name, Genre: "classic", Year: "2020",
+				Size: 204800, Ext: "fb2", Serno: 1,
+				Annotation: strings.Repeat("я", 300),
+			}},
+		})
+	}
+	res = f.formatSearchResults(authorResults, "author", "проверка", 0, genreMap)
+	mustFitTelegram(t, res.Text)
+	if !strings.Contains(res.Text, "Серии автора:") {
+		t.Fatalf("ожидалась секция «Серии автора»:\n%s", res.Text)
+	}
+	if n := strings.Count(res.Text, "• <b>"); n != seriesInfoMaxItems {
+		t.Fatalf("секция серий автора должна быть ограничена %d строками, получилось %d", seriesInfoMaxItems, n)
+	}
+	if !strings.Contains(res.Text, "…и ещё 40") {
+		t.Fatalf("ожидалась свёртка остатка серий автора «…и ещё 40»:\n%s", res.Text)
+	}
 }
